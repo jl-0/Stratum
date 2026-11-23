@@ -133,6 +133,16 @@ def test_a_source_that_will_not_open_fails_the_layer(products: Products, tmp_pat
     assert not (tmp_path / "out" / "m.tif").exists()
 
 
+def test_a_layer_that_fails_does_not_cost_the_others(products: Products, monkeypatch) -> None:
+    """The failed layer is reported and left off the collection; the rest build and are recorded."""
+    victim = products.resolve(plan_mosaics(RUN, products.items(RUN), layers=["depth_1"])[0].sources[0])
+    victim.write_bytes(b"not a tiff")
+    results = run_mosaics(products, RUN)
+    assert {j.asset: s for j, s in results} == {"mineral_1": "built", "depth_1": "failed"}
+    assets = json.loads(products.resolve(f"{RUN}/collection.json").read_text())["assets"]
+    assert [a["stratum:asset"] for a in assets.values() if MOSAIC_ROLE in a["roles"]] == ["mineral_1"]
+
+
 def test_a_categorical_mosaic_holds_only_ids_its_tiles_held(products: Products) -> None:
     import rasterio
 

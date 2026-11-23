@@ -388,8 +388,12 @@ def mosaic(root: str, run_id: str, layers: tuple[str, ...], periods: tuple[str, 
     for job, status in results:
         click.echo(f"{status:8} {job.rel}  ({len(job.sources)} tile(s))")
     built = sum(s == "built" for _, s in results)
-    click.echo(f"{built} built, {len(results) - built} already present, "
-               f"{time.monotonic() - started:.0f}s")
+    failed = [job.rel for job, s in results if s == "failed"]
+    click.echo(f"{built} built, {len(results) - built - len(failed)} already present, "
+               f"{len(failed)} failed, {time.monotonic() - started:.0f}s")
+    if failed:
+        raise click.ClickException(f"{len(failed)} layer(s) failed; re-run to build them: "
+                                   + ", ".join(failed))
 
 
 @main.group()

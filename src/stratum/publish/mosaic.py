@@ -213,7 +213,9 @@ def run_mosaics(products: Products, run_id: str, *, layers: Sequence[str] | None
     """Build every mosaic a run lacks, then record them all on its `collection.json`.
 
     A mosaic already present is skipped unless `force`: a run id names its manifest, so a
-    published run's tiles do not change under it. Returns `(job, "built" | "present")` per job.
+    published run's tiles do not change under it. Returns `(job, "built" | "present" | "failed")`
+    per job: a layer that fails is logged and left out of the collection, and the rest still
+    build and are recorded, so a re-run has only the failed ones to do.
     Layers build `workers` at a time; each one also uses every core inside GDAL, so more than a
     couple mostly buys contention. Each layer is built in a process of its own that exits when
     the layer is done: GDAL's block cache, open-dataset pool and allocator arenas are per
@@ -228,23 +230,31 @@ def run_mosaics(products: Products, run_id: str, *, layers: Sequence[str] | None
         if not force and (dest.is_file() or ws.exists(dest)):
             return job, "present"
         log.info("mosaic %s: %d tile(s)", job.rel, len(job.sources))
-        builders.submit(build_mosaic, [ws.gdal_path(products.resolve(s)) for s in job.sources],
-                        dest, nearest=job.nearest, config=dict(ws.gdal_config())).result()
-        ws.push_file(dest)
-        ws.drop_mirror(dest)          # a bucket root keeps it there; the mirror copy is spent
+        # A pool per layer, not one shared: a builder the kernel kills breaks its pool, and a
+        # shared one would take every layer still queued down with it.
+        try:
+            with ProcessPoolExecutor(max_workers=1, mp_context=spawn) as builder:
+                builder.submit(build_mosaic,
+                               [ws.gdal_path(products.resolve(s)) for s in job.sources], dest,
+                               nearest=job.nearest, config=dict(ws.gdal_config())).result()
+            ws.push_file(dest)
+        except Exception as e:  # noqa: BLE001 - one layer's failure must not cost the others
+            log.error("mosaic %s FAILED: %s: %s", job.rel, type(e).__name__, e)
+            return job, "failed"
+        finally:
+            ws.drop_mirror(dest)      # a bucket root keeps it there; the mirror copy is spent
         return job, "built"
 
-    n = max(1, workers)
-    with ProcessPoolExecutor(max_workers=n, max_tasks_per_child=1,
-                             mp_context=multiprocessing.get_context("spawn")) as builders, \
-            ThreadPoolExecutor(max_workers=n) as pool:
+    spawn = multiprocessing.get_context("spawn")
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         results = list(pool.map(one, jobs))
 
     # Re-read the collection from the root, never from a mirror copy an earlier session left:
     # Finalize may have rewritten it since.
     ws.drop_mirror(products.resolve(f"{run_id}/collection.json"))
     collection = products.materialise(f"{run_id}/collection.json")
-    add_collection_assets(collection, {job.key: mosaic_asset(job) for job, _ in results})
+    add_collection_assets(collection, {job.key: mosaic_asset(job) for job, status in results
+                                       if status != "failed"})
     ws.push_file(collection)
     return results
 
