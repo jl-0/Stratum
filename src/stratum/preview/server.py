@@ -24,6 +24,7 @@ but it has no authentication and must not be put on a public address.
 """
 from __future__ import annotations
 
+import gzip
 import json
 import re
 import threading
@@ -114,6 +115,11 @@ class PreviewHandler(BaseHTTPRequestHandler):
                                              for k, v in render.RAMPS.items()}})
             if route == "/api/runs":
                 return self._json({"runs": self.products.run_ids()})
+            if route == "/api/items":
+                # A run's items in one reply. The page used to fetch each item document itself,
+                # which for a continental run is thousands of requests and hundreds of megabytes.
+                return self._send(self._items(query["run"][0])[1], "application/json",
+                                  gzipped="gzip" in self.headers.get("Accept-Encoding", ""))
             if route == "/api/range":
                 # One stretch for a whole layer. The page sends it back on every map-tile
                 # request and prints it on the legend, so the legend and every tile agree.
@@ -183,6 +189,32 @@ class PreviewHandler(BaseHTTPRequestHandler):
         except (CatalogError, OSError, ValueError):
             return None
 
+    # -- the catalogue ---------------------------------------------------------------------
+    def _items(self, run: str) -> tuple[list[dict[str, Any]], bytes]:
+        """A run's items, and the same list as the gzipped JSON `/api/items` replies with.
+
+        Each categorical asset of each tile repeats the layer's whole class table with a
+        per-tile `count`, nearly all of them zero - four tables of some three hundred classes is
+        most of an item document. The classes a tile does not hold are dropped here: nothing asks
+        an item about one, and the layer's full table is the merged legend's job. A table without
+        counts (a run published before they existed) is kept whole.
+
+        Cached per run and per item count, so a run still being published is re-read as it grows.
+        """
+        key = ("items", run, len(self.products.item_paths(run)))
+        cached = self.ranges.take(key)
+        if cached is not None:
+            return cached
+        def held(item: dict[str, Any]) -> None:
+            for asset in item.get("assets", {}).values():
+                classes = asset.get("classification:classes")
+                if classes:
+                    asset["classification:classes"] = [c for c in classes if c.get("count") != 0]
+
+        items = self.products.items(run, workers=32, each=held)
+        body = gzip.compress(json.dumps({"items": items}, separators=(",", ":")).encode(), 5)
+        return self.ranges.give(key, (items, body))
+
     # -- the style -------------------------------------------------------------------------
     def _layer_legend(self, run: str, layer: str) -> dict[str, Any]:
         """One categorical layer's legend, merged over every product tile that has one.
@@ -196,7 +228,7 @@ class PreviewHandler(BaseHTTPRequestHandler):
         cached = self.ranges.take(key)
         if cached is not None:
             return cached
-        hrefs = [item["assets"][f"{layer}_legend"]["href"] for item in self.products.items(run)
+        hrefs = [item["assets"][f"{layer}_legend"]["href"] for item in self._items(run)[0]
                  if f"{layer}_legend" in item.get("assets", {})]
         if not hrefs:
             raise CatalogError(f"no tile in {run!r} has a {layer!r} legend")
@@ -227,7 +259,7 @@ class PreviewHandler(BaseHTTPRequestHandler):
             with self.products.gdal_env():
                 return self.ranges.give(key, render.measure(
                     *(self.products.gdal_path(h) for h in mosaics), size=MEASURE_MOSAIC))
-        hrefs = [item["assets"][layer]["href"] for item in self.products.items(run)
+        hrefs = [item["assets"][layer]["href"] for item in self._items(run)[0]
                  if layer in item.get("assets", {})]
         if not hrefs:
             raise CatalogError(f"no tile in {run!r} has a {layer!r} asset")
@@ -265,9 +297,16 @@ class PreviewHandler(BaseHTTPRequestHandler):
     def _json(self, payload: Any) -> None:
         self._send(json.dumps(payload).encode(), "application/json")
 
-    def _send(self, body: bytes, media: str, *, status: int = 200, cache: str = "no-store") -> None:
+    def _send(self, body: bytes, media: str, *, status: int = 200, cache: str = "no-store",
+              gzipped: bool | None = None) -> None:
+        """`gzipped` is for a body that is ALREADY gzip: true sends it as it is, false inflates
+        it for a client that did not ask for gzip."""
+        if gzipped is False:
+            body = gzip.decompress(body)
         self.send_response(status)
         self.send_header("Content-Type", media)
+        if gzipped:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
         self.end_headers()

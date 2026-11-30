@@ -95,20 +95,13 @@ const say = (text, bad) => {
   el.classList.toggle('err', !!bad);
 };
 
-/** Read a run: its collection, then every item in parallel. */
+/** Read a run: its collection, then every item, in one reply from the server (`/api/items`
+ *  hands them back with their asset hrefs already relative to the products tree). */
 async function loadRun(runId) {
   say('reading the catalogue…');
   const collection = await fetchJSON(`stac/${runId}/collection.json`);
-  const hrefs = collection.links.filter((l) => l.rel === 'item')
-    .map((l) => `${runId}/${l.href.replace(/^\.\//, '')}`);
-  const items = (await Promise.all(hrefs.map(async (href) => {
-    try {
-      const item = await fetchJSON(`stac/${href}`);
-      const dir = href.replace(/[^/]*$/, '');
-      for (const a of Object.values(item.assets)) a.href = dir + a.href.replace(/^\.\//, '');
-      return item;
-    } catch { return null; }              // a half-published run is a gap, not a failure
-  }))).filter(Boolean);
+  // A half-published run is a gap, not a failure: the server leaves out what it cannot read.
+  const { items } = await fetchJSON(`api/items?${new URLSearchParams({ run: runId })}`);
 
   // The run's layer mosaics (`stratum mosaic`): collection assets with the `overview` role, one
   // per layer and period. A layer that has one is drawn from it alone.

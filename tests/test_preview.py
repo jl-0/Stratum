@@ -464,6 +464,28 @@ def test_the_server_serves_the_viewer_from_the_root(server: int) -> None:
         assert body
 
 
+def test_a_runs_items_come_in_one_reply_without_the_classes_no_tile_holds(server: int) -> None:
+    """One request for the whole run, not one per item: a continental run has thousands. Hrefs
+    are relative to the products tree, and a class a tile does not hold is not repeated."""
+    import gzip
+    from http.client import HTTPConnection
+
+    status, body, media = get(server, "/api/items?run=run-a")
+    assert status == 200 and "json" in media
+    items = json.loads(body)["items"]
+    assert items and all(a["href"].startswith("run-a/") for i in items for a in i["assets"].values())
+    tables = [a["classification:classes"] for i in items for a in i["assets"].values()
+              if "classification:classes" in a]
+    assert tables and all(c.get("count") != 0 for t in tables for c in t)
+
+    conn = HTTPConnection("127.0.0.1", server, timeout=20)
+    conn.request("GET", "/api/items?run=run-a", headers={"Accept-Encoding": "gzip"})
+    reply = conn.getresponse()
+    assert reply.getheader("Content-Encoding") == "gzip"
+    assert json.loads(gzip.decompress(reply.read()))["items"] == items
+    conn.close()
+
+
 def test_the_api_reports_the_runs_and_the_ramps(server: int) -> None:
     assert json.loads(get(server, "/api/runs")[1]) == {"runs": ["run-a"]}
     config = json.loads(get(server, "/api/config")[1])

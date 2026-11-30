@@ -14,6 +14,7 @@ into a local mirror one asset at a time, which is what makes panning the second 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -206,17 +207,26 @@ class Products:
         return [link["href"] for link in self.collection(run_id).get("links", ())
                 if link.get("rel") == "item"]
 
-    def items(self, run_id: str, *, workers: int = 16) -> list[dict[str, Any]]:
+    def items(self, run_id: str, *, workers: int = 16,
+              each: Callable[[dict[str, Any]], Any] | None = None) -> list[dict[str, Any]]:
         """Every item in a run, hrefs rewritten the same way.
 
         Fetched in parallel because a multi-tile run is a few hundred small objects and doing
-        them one at a time over HTTPS is the whole page-load budget.
+        them one at a time over HTTPS is the whole page-load budget. `each` is applied to an
+        item as it is read, before the next is held: a caller that keeps only part of each
+        item trims it there, so a run of thousands is never in memory whole.
         """
         from concurrent.futures import ThreadPoolExecutor
 
+        def one(rel: str) -> dict[str, Any] | None:
+            doc = self._item(rel)
+            if doc is not None and each is not None:
+                each(doc)
+            return doc
+
         paths = self.item_paths(run_id)
         with ThreadPoolExecutor(max_workers=min(workers, max(1, len(paths)))) as pool:
-            docs = list(pool.map(self._item, paths))
+            docs = list(pool.map(one, paths))
         return [d for d in docs if d is not None]
 
     def _item(self, rel: str) -> dict[str, Any] | None:
