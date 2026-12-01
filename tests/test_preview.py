@@ -320,6 +320,29 @@ def test_a_categorical_tile_draws_only_legend_colours(products: Products) -> Non
     assert drawn, "the tile covers the raster and must draw something"
 
 
+def test_a_zoomed_out_tile_reads_an_overview_not_the_full_raster(tmp_path: Path) -> None:
+    """A warped VRT warps from what it was opened on. Opened at full resolution, one world-zoom
+    tile over a run-wide mosaic reads all of it - which killed a viewer task for memory."""
+    import rasterio
+    from rasterio.transform import from_origin
+
+    path = tmp_path / "wide.tif"
+    data = np.ones((4096, 4096), dtype="uint8")
+    with rasterio.open(path, "w", driver="GTiff", width=4096, height=4096, count=1, dtype="uint8",
+                       crs="EPSG:4326", transform=from_origin(-120.0, 44.0, 0.001, 0.001),
+                       nodata=0, tiled=True) as dst:
+        dst.write(data, 1)
+        dst.build_overviews([2, 4, 8, 16], rasterio.enums.Resampling.nearest)
+
+    # Zoom 5: a tile is 11.25 degrees over 256 pixels, 44 source cells a pixel - the 16x overview.
+    assert render._overview_for(path, render.tile_bounds(5, 5, 11)) == {"overview_level": 3}
+    # Zoom 12 is 0.34 cells a pixel: full resolution, no overview.
+    assert render._overview_for(path, render.tile_bounds(12, 700, 1460)) == {}
+    style = render.Style(kind="categorical", colors=((1, (255, 0, 0)),))
+    tile = read_png(render.render_tile(path, 5, 5, 11, style))
+    assert (tile[..., 3] > 0).any() and (tile[..., 3] == 0).any()
+
+
 def test_a_tile_that_misses_the_raster_is_transparent(products: Products) -> None:
     asset = products.resolve("run-a/0_0/20260101_20260201/mineral_1.tif")
     style = render.Style(kind="categorical", colors=((1, (200, 120, 40)),))

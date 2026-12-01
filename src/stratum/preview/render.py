@@ -211,7 +211,7 @@ def render_tile(path: Path | str, z: int, x: int, y: int, style: Style) -> bytes
     bounds = tile_bounds(z, x, y)
     resampling = Resampling.nearest if style.nearest else Resampling.average
 
-    with rasterio.open(path) as src:
+    with rasterio.open(path, **_overview_for(path, bounds)) as src:
         vrt_options: dict[str, object] = {
             "crs": "EPSG:3857",
             "transform": from_bounds(*bounds, TILE, TILE),
@@ -235,6 +235,31 @@ def render_tile(path: Path | str, z: int, x: int, y: int, style: Style) -> bytes
 
     return encode_png(_paint_categorical(band, style) if style.kind == "categorical"
                       else _paint_continuous(band, style))
+
+
+def _overview_for(path: Path | str, bounds: tuple[float, float, float, float]) -> dict[str, int]:
+    """The `rasterio.open` option that reads `path` at the coarsest overview still at least as
+    fine as the tile, or nothing when full resolution is the one.
+
+    A warped VRT does not choose an overview by itself: it warps from whatever it was opened on,
+    so a zoomed-out tile over a run-wide mosaic would read the whole mosaic at full resolution -
+    gigabytes for one 256-pixel tile. The cell sizes are compared in web-mercator metres along
+    the tile's own row, so a geographic source is measured where the tile is.
+    """
+    import rasterio
+    from rasterio.warp import transform_bounds
+
+    with rasterio.open(path) as src:
+        factors = src.overviews(1)
+        if not factors or src.crs is None:
+            return {}
+        west, south, east, north = transform_bounds("EPSG:3857", src.crs, *bounds, densify_pts=5)
+        if east <= west or north <= south:
+            return {}
+        # Source cells across the tile, per tile pixel: the decimation the tile can afford.
+        afford = min((east - west) / abs(src.transform.a), (north - south) / abs(src.transform.e)) / TILE
+    usable = [i for i, f in enumerate(factors) if f <= afford]
+    return {"overview_level": usable[-1]} if usable else {}
 
 
 def _source_bounds(src) -> tuple[float, float, float, float]:
