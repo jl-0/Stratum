@@ -203,9 +203,44 @@ files.</td></tr>
 </table>
 </div>
 
-<p><strong>For MMGIS</strong>, the mosaic is the file to hand over: a Tile layer pointing at one
-mosaic with <em>Use TiTiler</em> checked serves it directly. How MMGIS reaches the bucket is not
-decided yet &mdash; the products prefix is not public.</p>
+<h3 id="mmgis">Publishing the mosaics to MMGIS</h3>
+
+<p>The mosaic is the file to hand MMGIS: a Tile layer pointing at one, read through MMGIS's
+TiTiler, serves it directly. <code>stratum mmgis publish</code> writes those layers for you, one
+per mosaic, under a header named for the run:</p>
+
+<pre><code>export MMGIS_URL=http://10.0.0.5:8888      <span class="c"># the MMGIS base URL</span>
+export MMGIS_TOKEN=mmgis_...               <span class="c"># an API token allowed to edit the mission</span>
+
+stratum mmgis publish --root s3://my-bucket/ --run us-west-2025-... --mission Minerals --dry-run
+stratum mmgis publish --root s3://my-bucket/ --run us-west-2025-... --mission Minerals \
+                      --visible mineral_1</code></pre>
+
+<div class="tw">
+<table>
+<thead><tr><th>What</th><th>How it behaves</th></tr></thead>
+<tbody>
+<tr><td>Rasters</td><td>None is copied. Each layer names the mosaic's own <code>s3://</code> object,
+so the MMGIS tile server needs read access to the products prefix, and MMGIS's
+<code>TITILER_ALLOWED_URL_PATTERNS</code> must admit it.</td></tr>
+<tr><td>The mission</td><td>Created if it does not exist. In an existing one only the run's own
+header is written; publishing again replaces that header's layers and leaves the rest of the
+mission alone.</td></tr>
+<tr><td>Categorical layers</td><td>Drawn nearest, with a legend of the classes the mosaic actually
+holds. Coloured by the mosaic's own colour table, or &mdash; when that table gives every class the
+same colour &mdash; by class name.</td></tr>
+<tr><td>Continuous layers</td><td>Stretched between the 2nd and 98th percentile of the mosaic,
+the same stretch the preview draws.</td></tr>
+<tr><td>Very many classes</td><td>A layer with more than 160 classes present (a granule band) is
+drawn by the mosaic's own colour table and gets no legend.</td></tr>
+<tr><td><code>--dry-run</code></td><td>Prints the header that would be written and sends nothing.
+It still reads each mosaic, so it needs access to the products.</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>A run must be <a href="#mosaic">mosaicked</a> first: a run with no mosaics has nothing to
+publish.</p>
 
 <h2 id="deploying">Handing someone a URL</h2>
 

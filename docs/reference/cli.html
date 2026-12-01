@@ -54,6 +54,7 @@ on a laptop, on a cluster, and as the worker entrypoint.</p>
 <tr><td><a href="#render"><code>stratum render</code></a></td><td>Re-render published data with a different mapper</td><td><span class="chip chip-open">not yet</span></td></tr>
 <tr><td><a href="#preview"><code>stratum preview</code></a></td><td>Serve a map of a published products tree, locally</td><td><span class="chip chip-locked">built</span></td></tr>
 <tr><td><a href="#mosaic"><code>stratum mosaic</code></a></td><td>Merge a published run into one web-mercator COG per layer, for serving</td><td><span class="chip chip-locked">built</span></td></tr>
+<tr><td><a href="#mmgis"><code>stratum mmgis publish</code></a></td><td>Add a run's layer mosaics to an MMGIS mission</td><td><span class="chip chip-locked">built</span></td></tr>
 <tr><td><a href="#cache"><code>stratum cache</code></a></td><td>Explain and diff cache entries; collect the cache</td><td><span class="chip chip-locked">built</span> <code>explain</code>, <code>diff</code></td></tr>
 <tr><td><a href="#index"><code>stratum index</code></a></td><td>Build, query and verify the granule index</td><td><span class="chip chip-locked">built</span> <code>build</code>, <code>query</code></td></tr>
 <tr><td><a href="#plugins"><code>stratum plugins</code></a></td><td>List registered plugins and show what one declares</td><td><span class="chip chip-locked">built</span></td></tr>
@@ -336,6 +337,32 @@ make cloud-mosaic RUN=us-west-2025-... ARGS="--force"       <span class="c"># as
 <p>The same command runs as a Fargate task inside a VPC, reading the bucket with the task role and
 serving on its own private IP &mdash; <code>make viewer-up</code>. See
 <a href="../guide/viewing.html">Viewing products</a>.</p>
+
+<h2 id="mmgis">stratum mmgis publish</h2>
+
+<pre><code>stratum mmgis publish --run RUN_ID --mission NAME [--root PATH] [--url URL] [--layer NAME]... [--label TEXT] [--visible NAME]... [--href-base PREFIX] [--dry-run]</code></pre>
+
+<p>Adds a mosaicked run's layers to an MMGIS mission through MMGIS's Configure API, one tile layer
+per mosaic under a header for the run. It writes configuration only: each layer points MMGIS's
+TiTiler at the mosaic where it lies. The API token is read from <code>MMGIS_TOKEN</code>. See
+<a href="../guide/viewing.html#mmgis">Viewing products</a>.</p>
+
+<div class="tw">
+<table>
+<thead><tr><th>Option</th><th>Does</th></tr></thead>
+<tbody>
+<tr><td><code>--run</code></td><td>A published run id that <code>stratum mosaic</code> has been run on. Required</td></tr>
+<tr><td><code>--mission</code></td><td>The MMGIS mission to publish into; created if it does not exist. Required</td></tr>
+<tr><td><code>--root</code></td><td>Storage root or products directory. May be an <code>s3://</code> prefix, read with your own credentials</td></tr>
+<tr><td><code>--url</code></td><td>The MMGIS base URL. Default <code>$MMGIS_URL</code></td></tr>
+<tr><td><code>--layer</code></td><td>Only this asset; repeatable. Default every data mosaic the run has</td></tr>
+<tr><td><code>--label</code></td><td>The header the layers sit under. Default the collection's title, else the run id</td></tr>
+<tr><td><code>--visible</code></td><td>An asset to switch on at load; repeatable. Default none</td></tr>
+<tr><td><code>--href-base</code></td><td>The products directory as the MMGIS tile server names it. Default the products root's own <code>s3://</code> URI; required for a local root</td></tr>
+<tr><td><code>--dry-run</code></td><td>Print the header that would be written; send nothing</td></tr>
+</tbody>
+</table>
+</div>
 
 <h2 id="cache">stratum cache</h2>
 

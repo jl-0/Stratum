@@ -396,6 +396,74 @@ def mosaic(root: str, run_id: str, layers: tuple[str, ...], periods: tuple[str, 
                                    + ", ".join(failed))
 
 
+# ----------------------------------------------------------------------------------------- mmgis
+@main.group()
+def mmgis() -> None:
+    """Publish to an MMGIS instance (07 section 5)."""
+
+
+@mmgis.command("publish")
+@click.option("--root", default=".", type=click.Path(),
+              help="Storage root, or the products directory itself. May be an s3:// prefix.")
+@click.option("--run", "run_id", required=True, help="A published, mosaicked run id.")
+@click.option("--mission", required=True,
+              help="The MMGIS mission to publish into. Created if it does not exist.")
+@click.option("--url", envvar="MMGIS_URL", default=None,
+              help="The MMGIS base URL, e.g. http://10.0.0.5:8888. Default: $MMGIS_URL.")
+@click.option("--layer", "layers", multiple=True,
+              help="Only this asset (repeatable). Default: every data mosaic the run has.")
+@click.option("--label", default=None,
+              help="The header the run's layers sit under. Default: the collection's title, "
+                   "else the run id.")
+@click.option("--visible", multiple=True, help="An asset to switch on at load (repeatable).")
+@click.option("--href-base", default=None,
+              help="The products directory as MMGIS's tile server names it. Default: the "
+                   "products root's own s3:// URI.")
+@click.option("--dry-run", is_flag=True,
+              help="Print the header that would be written and send nothing.")
+def mmgis_publish(root: str, run_id: str, mission: str, url: str | None,
+                  layers: tuple[str, ...], label: str | None, visible: tuple[str, ...],
+                  href_base: str | None, dry_run: bool) -> None:
+    """Add a run's layer mosaics to an MMGIS mission, one layer per mosaic.
+
+    No raster is copied: each layer points MMGIS's TiTiler at the mosaic where it lies, so the
+    MMGIS task needs read access to the bucket. The run's layers go under one header, which a
+    second publish replaces; the rest of the mission is left alone. The API token is read from
+    $MMGIS_TOKEN and must be allowed to edit the mission's configuration.
+    """
+    import json as _json
+    import logging
+    import os
+
+    from stratum.preview.catalog import Products
+    from stratum.publish.mmgis import MMGIS, TOKEN_ENV, MMGISError, publish
+
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    products = Products.open(root)
+    if run_id not in products.run_ids():
+        raise click.ClickException(f"no published run {run_id!r} under {products.uri}")
+    client = None
+    if not dry_run:
+        token = os.environ.get(TOKEN_ENV, "")
+        if not url or not token:
+            raise click.ClickException(
+                f"publishing needs the MMGIS URL (--url or $MMGIS_URL) and an API token in "
+                f"${TOKEN_ENV}. Use --dry-run to see what would be written.")
+        client = MMGIS(url, token)
+    try:
+        header = publish(products, run_id, client, mission, href_base=href_base,
+                         layers=layers or None, label=label, visible=visible)
+    except (ValueError, MMGISError) as e:
+        raise click.ClickException(str(e)) from None
+    if dry_run:
+        click.echo(_json.dumps(header, indent=2))
+        return
+    for layer in header["sublayers"]:
+        click.echo(f"published {layer['name']}  ->  {layer['url']}")
+    click.echo(f"{len(header['sublayers'])} layer(s) under {header['name']!r} in mission "
+               f"{mission!r} at {url}")
+
+
 @main.group()
 def cache() -> None:
     """Content-addressed artifacts (06 section 6)."""

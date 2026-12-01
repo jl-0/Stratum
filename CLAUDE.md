@@ -312,6 +312,15 @@ Established by reading code and data. Do not re-derive; do not assume the opposi
   *when a digest moves*, not what is in it: `viewer_image_digest` defaults to `image_digest`, and
   setting it lets a viewer rebuild leave a frozen worker alone. `make viewer-up` is a start
   button - it runs the applied digest, never the working tree.
+- **Publishing to MMGIS writes configuration, never rasters.** `stratum mmgis publish`
+  (`stratum.publish.mmgis`, [07 §5](docs/specs/07-output-mapping.md)) turns each mosaic into one
+  MMGIS tile layer whose `url` is the mosaic's own `s3://` name, read through MMGIS's TiTiler
+  proxy, under one header per run that a republish replaces (uuids derive from run, period and
+  asset). Categorical or continuous comes from `classification:classes` on the collection asset,
+  as in the preview. A colour table that paints every class alike is ignored and the classes
+  are coloured by name: both CONUS 2023 runs publish all 312 V002 mineral classes in one grey,
+  because the colour file names none of them. The token is `MMGIS_TOKEN`, never logged. Tested
+  against a stand-in Configure API only; no real MMGIS had drawn a layer when this was written.
 - **Wrap SpectralUtil, never fork it.** EMIT-AMD depends on a personal fork for a CLI upstream now
   ships; do not repeat that.
 

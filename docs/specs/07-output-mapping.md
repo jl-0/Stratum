@@ -219,6 +219,25 @@ writes a new image. Consequences worth designing for:
 
 ---
 
+### Publishing to a map server
+
+`stratum mmgis publish` (`stratum.publish.mmgis`) hands a mosaicked run to an MMGIS instance.
+It is a derived view like a rendering, and it writes configuration only:
+
+| Rule | Why |
+|---|---|
+| No raster is copied. Each mosaic becomes one MMGIS tile layer whose `url` is the mosaic's own durable name, read in place through MMGIS's TiTiler proxy | The mosaic is already the file a tile server wants ([§7](#7-open-questions) q3); a second copy is a second thing to keep in step |
+| A run owns one header in the mission's layer tree and nothing else. Publishing again replaces that header's layers; every other layer, tool and setting is left as it was | A mission holds other people's layers |
+| Layer and header uuids are derived from (run, period, asset) | A republish updates a layer in place rather than adding a twin, and a header renamed by hand is still found |
+| How a layer is drawn comes from the asset, never its key: `classification:classes` on the collection asset makes it categorical (nearest resampling, a legend of the classes the mosaic holds), anything else is continuous with one stretch - the 2nd and 98th percentile of a decimated read, the preview's stretch | The same rule the preview follows ([§2](#2-the-rule)) |
+| A categorical layer is coloured by the mosaic's embedded colour table when that table distinguishes its classes. When it does not - a run whose colour file names none of its classes publishes one grey - the classes present are coloured by name and sent as an explicit colour map | One grey is not a map |
+| An explicit colour map and a legend are bounded (`COLORMAP_LIMIT`, `LEGEND_LIMIT`); past them the layer falls back to the embedded table and carries no legend | The colour map rides in every tile request's query string; a granule band has thousands of classes |
+| The API token is read from `MMGIS_TOKEN` and appears in no log, error or file | It can rewrite a mission |
+
+Not done: STAC registration (one item per period under a collection per layer, for a time-enabled
+layer over several periods), and the RGBA renderings, which MMGIS does not need when it can style
+the data band.
+
 ## 6. Lumping resolves through the product's own class table
 
 AMD's `hashmap` keys on raw position — `goethite: [3, 5, 6, 7, 8]`. Positions shift when the
