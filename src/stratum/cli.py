@@ -419,11 +419,15 @@ def mmgis() -> None:
 @click.option("--href-base", default=None,
               help="The products directory as MMGIS's tile server names it. Default: the "
                    "products root's own s3:// URI.")
+@click.option("--stac/--no-stac", default=True,
+              help="Register each class layer in MMGIS's STAC catalogue, which is where MMGIS "
+                   "reads the class names from (default). --no-stac writes plain COG layers "
+                   "carrying their own legends, for an MMGIS that cannot read one from STAC.")
 @click.option("--dry-run", is_flag=True,
               help="Print the header that would be written and send nothing.")
 def mmgis_publish(root: str, run_id: str, mission: str, url: str | None,
                   layers: tuple[str, ...], label: str | None, visible: tuple[str, ...],
-                  href_base: str | None, dry_run: bool) -> None:
+                  href_base: str | None, stac: bool, dry_run: bool) -> None:
     """Add a run's layer mosaics to an MMGIS mission, one layer per mosaic.
 
     No raster is copied: each layer points MMGIS's TiTiler at the mosaic where it lies, so the
@@ -452,7 +456,7 @@ def mmgis_publish(root: str, run_id: str, mission: str, url: str | None,
         client = MMGIS(url, token)
     try:
         header = publish(products, run_id, client, mission, href_base=href_base,
-                         layers=layers or None, label=label, visible=visible)
+                         layers=layers or None, label=label, visible=visible, stac=stac)
     except (ValueError, MMGISError) as e:
         raise click.ClickException(str(e)) from None
     if dry_run:

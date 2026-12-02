@@ -21,6 +21,7 @@ from stratum.publish.mmgis import (
     merge_header,
     publish,
     read_mosaics,
+    stac_id,
 )
 from stratum.publish.mosaic import run_mosaics
 
@@ -38,10 +39,13 @@ def products(tmp_path: Path) -> Products:
 
 
 class FakeMMGIS:
-    """Enough of the Configure API to publish against, and a record of every request."""
+    """Enough of the Configure API and the STAC proxy to publish against, and a record of
+    every request."""
 
     def __init__(self, missions: dict[str, dict] | None = None) -> None:
         self.missions = dict(missions or {})
+        self.collections: dict[str, dict] = {}
+        self.items: dict[str, dict[str, dict]] = {}
         self.requests: list[tuple[str, str, str | None]] = []
         fake = self
 
@@ -67,8 +71,13 @@ class FakeMMGIS:
                 if route == "/api/configure/missions":
                     return self._reply({"status": "success", "missions": sorted(fake.missions)})
                 if route == "/api/configure/add":
-                    fake.missions[body["mission"]] = {"msv": {}, "tools": [], "layers": [],
-                                                      **body["config"]}
+                    made = {"msv": {}, "layers": [], **body["config"]}
+                    # As MMGIS 5.5.5 does: its template's lists stay in front of the ones given.
+                    if "view" in made["msv"]:
+                        made["msv"] = {**made["msv"], "view": ["0", "0", "0", *made["msv"]["view"]]}
+                    made["tools"] = [{"name": "Layers"}, {"name": "Legend"}, {"name": "Info"},
+                                     *body["config"].get("tools", [])]
+                    fake.missions[body["mission"]] = made
                     return self._reply({"status": "success"})
                 if route == "/api/configure/get":
                     mission = self.path.split("mission=")[1].split("&")[0]
@@ -79,9 +88,29 @@ class FakeMMGIS:
                         return self._reply({"status": "failure", "message": "no layers"})
                     fake.missions[body["mission"]] = body["config"]
                     return self._reply({"status": "success"})
+                # The STAC proxy: stac-fastapi's transactions, which refuse a second POST.
+                parts = route.strip("/").split("/")
+                if parts[:2] == ["stac", "collections"]:
+                    if self.command == "POST" and len(parts) == 2:
+                        if body["id"] in fake.collections:
+                            return self._reply({"code": "ConflictError"}, 409)
+                        fake.collections[body["id"]] = body
+                        return self._reply(body, 201)
+                    if self.command == "PUT" and len(parts) == 3:
+                        fake.collections[parts[2]] = body
+                        return self._reply(body)
+                    held = fake.items.setdefault(parts[2], {})
+                    if self.command == "POST" and parts[3:] == ["items"]:
+                        if body["id"] in held:
+                            return self._reply({"code": "ConflictError"}, 409)
+                        held[body["id"]] = body
+                        return self._reply(body, 201)
+                    if self.command == "PUT" and len(parts) == 5:
+                        held[parts[4]] = body
+                        return self._reply(body)
                 self._reply({"status": "failure", "message": "no such route"}, 404)
 
-            do_GET = do_POST = _handle
+            do_GET = do_POST = do_PUT = _handle
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -106,8 +135,8 @@ def test_a_local_root_needs_to_be_told_where_the_server_reads_from(products: Pro
 
 
 def test_a_layer_is_a_cog_read_in_place_through_the_tile_server(products: Products) -> None:
-    header = publish(products, RUN, None, "M", href_base=BASE)
-    layers = {layer["name"].split(" / ")[1].split()[0]: layer for layer in header["sublayers"]}
+    header = publish(products, RUN, None, "M", href_base=BASE, stac=False)
+    layers = {layer["name"]: layer for layer in header["sublayers"]}
     assert set(layers) == {"mineral_1", "depth_1"}
     for asset, layer in layers.items():
         assert layer["type"] == "tile" and layer["sourceType"] == "COG"
@@ -120,14 +149,70 @@ def test_a_layer_is_a_cog_read_in_place_through_the_tile_server(products: Produc
 
 def test_a_categorical_layer_is_never_averaged_and_lists_the_classes_it_holds(
         products: Products) -> None:
-    header = publish(products, RUN, None, "M", href_base=BASE, layers=["mineral_1"])
+    header = publish(products, RUN, None, "M", href_base=BASE, layers=["mineral_1"], stac=False)
     (layer,) = header["sublayers"]
     assert layer["cogResampling"] == "nearest" and "cogTransform" not in layer
-    held = {c["name"] for m in products.mosaics(RUN) if m["stratum:asset"] == "mineral_1"
-            for c in m["classification:classes"] if c["value"] != 0 and c.get("count") != 0}
-    assert held and {e["value"] for e in layer["variables"]["legend"]} == held
+    table = [c for m in products.mosaics(RUN) if m["stratum:asset"] == "mineral_1"
+             for c in m["classification:classes"] if c["value"] != 0 and c.get("count") != 0]
+    assert table and {e["value"] for e in layer["variables"]["legend"]} == {c["name"] for c in table}
+    # The pixel value an entry stands for, which is what a reading off the map is matched on.
+    assert {e["propertyValue"] for e in layer["variables"]["legend"]} == {c["value"] for c in table}
     assert all(e["color"].startswith("#") and len(e["color"]) == 7
                for e in layer["variables"]["legend"])
+
+
+def test_a_categorical_layer_is_read_through_a_stac_collection_that_names_its_classes(
+        products: Products, server: FakeMMGIS) -> None:
+    publish(products, RUN, MMGIS(server.url, TOKEN), "M", href_base=BASE)
+    layers = {layer["name"]: layer
+              for layer in server.missions["M"]["layers"][0]["sublayers"]}
+    assert layers["depth_1"]["sourceType"] == "COG"             # a continuous band is not in STAC
+    layer = layers["mineral_1"]
+    (ident,) = server.collections
+    assert layer["sourceType"] == "stac-collection" and layer["url"] == f"stac-collection:{ident}"
+    assert layer["cogResampling"] == "nearest" and layer["cogTransform"] is False
+    assert "legend" not in layer["variables"] and "cogBands" not in layer
+    table = [c for m in products.mosaics(RUN) if m["stratum:asset"] == "mineral_1"
+             for c in m["classification:classes"]]
+    drawn = json.loads(layer["cogColormapJson"])
+    assert set(drawn) == {str(c["value"]) for c in table if c["value"] != 0 and c.get("count") != 0}
+
+    # The collection names every class; the colour of one that is drawn is the colour it is drawn in.
+    collection = server.collections[ident]
+    listed = collection["item_assets"]["asset"]["classification:classes"]
+    assert {(c["value"], c["name"]) for c in listed} == {(c["value"], c["name"]) for c in table}
+    for c in listed:
+        if str(c["value"]) in drawn:
+            assert c["color_hint"] == "{:02x}{:02x}{:02x}".format(*drawn[str(c["value"])][:3])
+        else:
+            assert "color_hint" not in c
+    # One item, whose asset - under the key MMGIS asks for - is the mosaic where it lies.
+    (item,) = server.items[ident].values()
+    assert item["collection"] == ident and item["properties"]["datetime"]
+    assert item["assets"]["asset"]["href"].startswith(f"{BASE}/{RUN}/mosaic/")
+    assert item["assets"]["asset"]["href"].endswith("mineral_1.tif")
+    # Registered before the mission's layers name it.
+    paths = [path.split("?")[0] for _, path, _ in server.requests]
+    assert paths.index("/stac/collections") < paths.index("/api/configure/upsert")
+
+    # A second publish replaces both rather than failing on what is there.
+    publish(products, RUN, MMGIS(server.url, TOKEN), "M", href_base=BASE)
+    assert list(server.collections) == [ident] and len(server.items[ident]) == 1
+    assert ("PUT", f"/stac/collections/{ident}") in {(m, p) for m, p, _ in server.requests}
+
+
+def test_a_band_with_more_classes_than_a_colour_table_carries_stays_out_of_stac() -> None:
+    from stratum.publish.mmgis import COLORMAP_LIMIT, Mosaic, in_stac, mmgis_layer
+
+    def mosaic(n):
+        classes = tuple({"value": i, "name": f"g{i}", "count": 1} for i in range(n + 1))
+        return Mosaic("granule", "p", "s3://b/g.tif", "granule", "", 11, classes,
+                      {i: (i % 255, 1, 2, 255) for i in range(1, n + 1)}, None)
+    assert in_stac(mosaic(COLORMAP_LIMIT))
+    many = mosaic(COLORMAP_LIMIT + 1)
+    assert not in_stac(many)
+    assert mmgis_layer(RUN, many, label=RUN, bbox=None)["sourceType"] == "COG"
+    assert stac_id("Run-A.2", mosaic(1)) == "run_a_2_p_granule"
 
 
 def test_a_table_that_paints_every_class_alike_is_replaced_by_colours_per_name() -> None:
@@ -139,7 +224,7 @@ def test_a_table_that_paints_every_class_alike_is_replaced_by_colours_per_name()
                {"value": 2, "name": "b", "count": 0}, {"value": 3, "name": "c", "count": 5})
     def layer(palette):
         return mmgis_layer(RUN, Mosaic("m", "p", "s3://b/m.tif", "m", "", 11, classes, palette,
-                                       None), label=RUN, bbox=None)
+                                       None), label=RUN, bbox=None, stac=False)
     alike = layer({1: grey, 2: grey, 3: grey})
     sent = json.loads(alike["cogColormapJson"])
     assert set(sent) == {"1", "3"} and sent["1"] != sent["3"]       # held classes only
@@ -177,9 +262,22 @@ def test_publishing_creates_the_mission_then_is_idempotent(products: Products,
     publish(products, RUN, client, "Minerals", href_base=BASE)
     config = server.missions["Minerals"]
     assert config["msv"]["radius"]["major"] == "6378137"       # Earth, not the template's Mars
-    (header,) = config["layers"]
+    # MMGIS's three tools and the Identifier, once each, the legend open at load.
+    assert [t["name"] for t in config["tools"]] == ["Layers", "Legend", "Info", "Identifier"]
+    assert config["tools"][1]["variables"] == {"width": 375, "displayOnStart": False,
+                                               "showHeadersInLegend": False}
+    lat, lon, zoom = config["msv"]["view"]                     # not behind the template's 0, 0, 0
+    assert (float(lat), float(lon)) != (0.0, 0.0) and zoom == "5"
+    # A new mission gets basemaps under the run: without them the layers sit on a blank map.
+    header, basemaps = config["layers"]
     assert header["uuid"] == header_uuid(RUN) and len(header["sublayers"]) == 2
+    assert basemaps["name"] == "Basemaps"
+    assert [(b["name"], b["visibility"]) for b in basemaps["sublayers"]] == [
+        ("Imagery", True), ("OpenStreetMap", False)]
+    assert all("{z}" in b["url"] and "sourceType" not in b for b in basemaps["sublayers"])
 
+    # After that the basemaps are the mission owner's: deleted by hand, they stay deleted.
+    config["layers"].remove(basemaps)
     config["layers"].append({"name": "by hand", "uuid": "x", "type": "tile"})
     publish(products, RUN, client, "Minerals", href_base=BASE, layers=["depth_1"])
     assert [layer["name"] for layer in server.missions["Minerals"]["layers"]] == [RUN, "by hand"]

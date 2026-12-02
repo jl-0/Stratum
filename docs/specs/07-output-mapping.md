@@ -222,21 +222,27 @@ writes a new image. Consequences worth designing for:
 ### Publishing to a map server
 
 `stratum mmgis publish` (`stratum.publish.mmgis`) hands a mosaicked run to an MMGIS instance.
-It is a derived view like a rendering, and it writes configuration only:
+It is a derived view like a rendering, and it writes configuration and catalogue entries only:
 
 | Rule | Why |
 |---|---|
 | No raster is copied. Each mosaic becomes one MMGIS tile layer whose `url` is the mosaic's own durable name, read in place through MMGIS's TiTiler proxy | The mosaic is already the file a tile server wants ([§7](#7-open-questions) q3); a second copy is a second thing to keep in step |
 | A run owns one header in the mission's layer tree and nothing else. Publishing again replaces that header's layers; every other layer, tool and setting is left as it was | A mission holds other people's layers |
+| A mission the publisher creates starts with a `Basemaps` header (imagery shown, OpenStreetMap hidden) and four tools - Layers, Legend, Info, Identifier - written once and never touched again | A new MMGIS mission has no basemap, and layers on a blank map cannot be judged; the Identifier is what names the class under the cursor |
+| What a new mission starts with is written twice: in the request that creates it and again over the configuration read back | MMGIS merges a new mission over its template and keeps the template's list entries in front, so a view arrives as `[0, 0, 0, lat, lon, zoom]` and tools as duplicates of the template's **[observed]** |
+| A layer is named for its asset alone, with the period added only when the run has several. The run is named once, by the header | A layer's name is all a legend or a layer list shows of it, and a run id in front of every one makes them unreadable. Two runs in one mission then share layer names, which MMGIS allows: it requires unique uuids, not names |
 | Layer and header uuids are derived from (run, period, asset) | A republish updates a layer in place rather than adding a twin, and a header renamed by hand is still found |
 | How a layer is drawn comes from the asset, never its key: `classification:classes` on the collection asset makes it categorical (nearest resampling, a legend of the classes the mosaic holds), anything else is continuous with one stretch - the 2nd and 98th percentile of a decimated read, the preview's stretch | The same rule the preview follows ([§2](#2-the-rule)) |
-| A categorical layer is coloured by the mosaic's embedded colour table when that table distinguishes its classes. When it does not - a run whose colour file names none of its classes publishes one grey - the classes present are coloured by name and sent as an explicit colour map | One grey is not a map |
-| An explicit colour map and a legend are bounded (`COLORMAP_LIMIT`, `LEGEND_LIMIT`); past them the layer falls back to the embedded table and carries no legend | The colour map rides in every tile request's query string; a granule band has thousands of classes |
+| A categorical mosaic is registered in MMGIS's own STAC catalogue, through MMGIS's `/stac` proxy: one collection per (run, period, asset), its id derived from them, listing the classes by name under `item_assets.asset`, and holding one item whose asset - keyed `asset`, the key MMGIS asks its tile server for - is the mosaic's durable name. The layer is a `stac-collection:` layer. A republish replaces both documents | The collection is where MMGIS reads class names from, for the legend and for a value read off the map; a legend typed into the layer is a second copy of the class table |
+| A categorical layer always carries an explicit colour table for the classes the mosaic holds - the mosaic's embedded table when that distinguishes them, colours by class name when it does not (a run whose colour file names none of its classes publishes one grey). A listed class carries the same colour as its `color_hint` | MMGIS builds the legend from the layer's colour table and lists only what the table draws, so the collection may name every class while the legend shows those on the map. One grey is not a map |
+| The colour table is bounded (`COLORMAP_LIMIT`). A band holding more classes than that is not registered: it stays a plain COG layer drawn by its embedded table, with no legend | The table rides in every tile request's query string; a granule band has thousands of classes |
+| `--no-stac` registers nothing and leaves a categorical layer a plain COG layer with its own legend, each entry carrying the pixel value it stands for (bounded by `LEGEND_LIMIT`) | An MMGIS that does not read a legend from a collection, or whose catalogue the token may not write |
 | The API token is read from `MMGIS_TOKEN` and appears in no log, error or file | It can rewrite a mission |
 
-Not done: STAC registration (one item per period under a collection per layer, for a time-enabled
-layer over several periods), and the RGBA renderings, which MMGIS does not need when it can style
-the data band.
+Not done: a time-enabled layer (one collection per layer holding an item per period, where today
+each period is its own collection and layer), removing the collection of a layer a later publish
+drops, registering continuous layers, and the RGBA renderings, which MMGIS does not need when it
+can style the data band.
 
 ## 6. Lumping resolves through the product's own class table
 

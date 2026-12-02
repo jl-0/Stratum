@@ -223,16 +223,27 @@ stratum mmgis publish --root s3://my-bucket/ --run us-west-2025-... --mission Mi
 <tr><td>Rasters</td><td>None is copied. Each layer names the mosaic's own <code>s3://</code> object,
 so the MMGIS tile server needs read access to the products prefix, and MMGIS's
 <code>TITILER_ALLOWED_URL_PATTERNS</code> must admit it.</td></tr>
-<tr><td>The mission</td><td>Created if it does not exist. In an existing one only the run's own
-header is written; publishing again replaces that header's layers and leaves the rest of the
-mission alone.</td></tr>
-<tr><td>Categorical layers</td><td>Drawn nearest, with a legend of the classes the mosaic actually
-holds. Coloured by the mosaic's own colour table, or &mdash; when that table gives every class the
-same colour &mdash; by class name.</td></tr>
+<tr><td>The mission</td><td>Created if it does not exist, with two basemaps under a
+<code>Basemaps</code> header (satellite imagery, shown, and OpenStreetMap, hidden) so the run does
+not sit on a blank map, and four tools: Layers, Legend, Info and Identifier. They
+are yours to change afterwards. In an existing one only the run's own header is written;
+publishing again replaces that header's layers and leaves the rest of the mission, its tools
+included, alone.</td></tr>
+<tr><td>Categorical layers</td><td>Registered in MMGIS's own STAC catalogue &mdash; one
+collection per layer, holding one item whose asset is the mosaic and listing the classes by name
+&mdash; and drawn nearest as a <code>stac-collection:</code> layer with a colour table for the
+classes the mosaic actually holds. MMGIS builds the legend from that table and takes the names,
+for the legend and for the Identifier, from the collection. Coloured by the mosaic's own colour
+table, or &mdash; when that table gives every class the same colour &mdash; by class name. The
+token's owner must be allowed to write STAC data.</td></tr>
+<tr><td><code>--no-stac</code></td><td>Registers nothing: a categorical layer stays a plain COG
+layer carrying its own legend. For an MMGIS that does not read a legend from a collection's
+classes, or whose STAC catalogue you may not write.</td></tr>
 <tr><td>Continuous layers</td><td>Stretched between the 2nd and 98th percentile of the mosaic,
 the same stretch the preview draws.</td></tr>
-<tr><td>Very many classes</td><td>A layer with more than 160 classes present (a granule band) is
-drawn by the mosaic's own colour table and gets no legend.</td></tr>
+<tr><td>Very many classes</td><td>A layer with more than 320 classes present (a granule band) is
+not registered: it is a plain COG layer drawn by the mosaic's own colour table, with no
+legend.</td></tr>
 <tr><td><code>--dry-run</code></td><td>Prints the header that would be written and sends nothing.
 It still reads each mosaic, so it needs access to the products.</td></tr>
 </tbody>

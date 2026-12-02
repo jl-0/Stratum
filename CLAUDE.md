@@ -317,7 +317,12 @@ Established by reading code and data. Do not re-derive; do not assume the opposi
   MMGIS tile layer whose `url` is the mosaic's own `s3://` name, read through MMGIS's TiTiler
   proxy, under one header per run that a republish replaces (uuids derive from run, period and
   asset). Categorical or continuous comes from `classification:classes` on the collection asset,
-  as in the preview. A colour table that paints every class alike is ignored and the classes
+  as in the preview. A categorical mosaic is also registered in MMGIS's own STAC catalogue (one
+  collection + one item, asset key literally `asset`, through the `/stac` proxy) and drawn as a
+  `stac-collection:` layer with an explicit colour table: MMGIS builds the legend from the table
+  and names it from the collection, so do not also write `variables.legend` - a configured
+  legend wins over the collection's. MMGIS merges a NEW mission over its template and keeps the
+  template's list entries in front, so the view and tools are set again after creation. A colour table that paints every class alike is ignored and the classes
   are coloured by name: both CONUS 2023 runs publish all 312 V002 mineral classes in one grey,
   because the colour file names none of them. The token is `MMGIS_TOKEN`, never logged. Tested
   against a stand-in Configure API only; no real MMGIS had drawn a layer when this was written.
@@ -374,6 +379,10 @@ the four demonstration sites, and `manifest.yaml`, the same configuration over a
 tiles, 157 WorldCover tiles), which `tests/test_examples.py` pins to differ only in area, aux
 tiles, index and budget. `manifest-groups*.yaml` are the same inputs with `select: group`: each
 mineral group picks its own look and delivers its own depth, fit, scene and vote.
+`examples/emit-conus-2024/` is the two CONUS manifests for calendar 2024 (7,638 V002 granules in
+CMR against 4,813), pinned by test to differ from 2023 only in year, run id and budget. Both
+years carry `on_missing: reject` on the `landcover` mask: WorldCover is nodata over open ocean,
+the mask kept such cells, and the 2023 runs made before 2026-12-02 have mineral ids offshore.
 `examples/emit-cm-demo-sites/` holds the contending configurations over the four demonstration
 sites (A `low_vegetation_nadir` weekly then vote, B `mode_gated_select` at the external tool's defaults,
 C a variant of B), and the current **yearly** set (`manifest-yearly-*.yaml`): one P1Y epoch, the
