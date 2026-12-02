@@ -556,6 +556,29 @@ def test_measure_pools_every_raster_it_is_given(tmp_path: Path) -> None:
     assert lo < render.measure(b)[0], "and the quieter one must lower it"
 
 
+def test_measure_reads_an_overview_not_full_resolution(tmp_path: Path) -> None:
+    """A run-wide mosaic is measured from the overview the sample can afford. Opened at full
+    resolution, the pixels came from an overview but the validity mask was read whole: 75 s and
+    3.7 GB per layer over CONUS. The overviews here hold different values from the base, so the
+    stretch shows which one was read."""
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    path = tmp_path / "mosaic.tif"
+    with rasterio.open(path, "w", driver="GTiff", width=1024, height=1024, count=1,
+                       dtype="float32", crs="EPSG:3857", nodata=-9999.0, tiled=True,
+                       transform=from_origin(0, 1024, 1, 1)) as dst:
+        dst.write(np.full((1024, 1024), 5.0, "float32"), 1)
+        dst.build_overviews([2, 4, 8], rasterio.enums.Resampling.nearest)
+    with rasterio.open(path, "r+", overview_level=1) as ovr:        # the x4 overview
+        ovr.write(np.linspace(100, 200, 256 * 256, dtype="float32").reshape(256, 256), 1)
+
+    assert render.measure(path, size=1024) == (5.0, 6.0)             # nothing coarser will do
+    lo, hi = render.measure(path, size=256)                           # x4 is affordable
+    assert 100 < lo < hi < 200
+
+
 def test_the_range_endpoint_measures_the_layer_not_one_tile(tmp_path: Path) -> None:
     """One answer for the layer, pooled over its tiles, so every tile is drawn on it.
 

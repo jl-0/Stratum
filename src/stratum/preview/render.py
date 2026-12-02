@@ -155,7 +155,14 @@ def measure(*paths: Path | str, band: int = 1, size: int = 512) -> tuple[float, 
 
     pooled = []
     for path in paths:
+        # Open ON the overview the sample can afford, not on full resolution. A decimated read
+        # of the full-resolution dataset takes the pixels from an overview but still reads the
+        # validity mask at full resolution: 75 s and 3.7 GB for one layer of a run-wide mosaic.
         with rasterio.open(path) as src:
+            factors = src.overviews(band)
+            afford = min(src.height, src.width) / size
+        usable = [i for i, f in enumerate(factors) if f <= afford]
+        with rasterio.open(path, **({"overview_level": usable[-1]} if usable else {})) as src:
             shape = (min(size, src.height), min(size, src.width))
             data = src.read(band, out_shape=shape, masked=True).astype("float64")
         valid = data.compressed()
