@@ -281,13 +281,32 @@ def test_the_conus_scorer_is_contender_c() -> None:
            {k: v["aggregate"] for k, v in c["snapshot"]["layers"].items()}
 
 
-def test_the_conus_manifests_name_only_files_a_detached_run_stages() -> None:
+@pytest.mark.parametrize("name", ["manifest.yaml", "manifest-groups.yaml"])
+def test_conus_2024_is_conus_2023_in_another_year(name: str) -> None:
+    """The 2024 runs exist to be compared with 2023, so each is its 2023 manifest with the
+    year, the run id and the budget changed and nothing else - the open-water mask included."""
+    docs = [yaml.safe_load((ROOT / "examples" / f"emit-conus-{year}" / name).read_text())
+            for year in (2023, 2024)]
+    assert [str(d["time"]["start"]) for d in docs] == ["2023-01-01", "2024-01-01"]
+    assert docs[1]["run_id"] == docs[0]["run_id"].replace("2023", "2024")
+    for doc in docs:
+        for key in ("run_id", "description", "time", "budget"):
+            doc.pop(key)
+        assert {"ref": "landcover", "exclude": ["water", "built-up"],
+                "on_missing": "reject"} in doc["pixel_mask"]
+    assert docs[0] == docs[1]
+    load_manifest(ROOT / "examples" / "emit-conus-2024" / name)
+
+
+@pytest.mark.parametrize("year", [2023, 2024])
+def test_the_conus_manifests_name_only_files_a_detached_run_stages(year: int) -> None:
     """`make cloud-run-detached` stages the manifest's own directory and the plain files of the
     directory above it, nothing else. A manifest here that reaches into a sibling directory
     plans on a laptop and fails in the task, on the first file it cannot find."""
     import re
 
-    conus = ROOT / "examples" / "emit-conus-2023"
+    conus = ROOT / "examples" / f"emit-conus-{year}"
+    assert list(conus.glob("manifest*.yaml"))
     for path in sorted(conus.glob("manifest*.yaml")):
         if path.name.endswith(".cloud.yaml"):
             continue

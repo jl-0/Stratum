@@ -122,7 +122,10 @@ pixel_mask:
   # no spacecraft flag. If SpecTf proves too aggressive over bright ground, list `cloud` beside
   # `spectf_cloud` for the union of the two.
   - {ref: l2a_standard, flags: [spectf_cloud, cirrus, water], spectf_buffer: 2}
-  - {ref: landcover, exclude: [water, built-up]}
+  # WorldCover has no data over open ocean, and a cell without land cover is kept unless told
+  # otherwise - which let bright water the L2A water flag misses (glint, haze) through as
+  # mineral identifications. `reject` drops every cell the land-cover map does not cover.
+  - {ref: landcover, exclude: [water, built-up], on_missing: reject}
   - {ref: cos_i, min_cos_i: 0.3}
 
 scorer:
