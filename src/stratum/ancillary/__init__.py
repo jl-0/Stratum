@@ -1,11 +1,12 @@
-"""Ancillary data: external rasters warped onto the grid (05).
+"""Ancillary data: external rasters and vectors put onto the grid (05).
 
 Everything a plugin reaches through `AuxAccessor` comes from here, and so does the ortho-native
 role path (12 section 2) - the two are the same operation seen from different ends, which is why
 one module owns both:
 
     warp_to_tile     a source raster (any CRS, any resolution) -> the tile's exact grid
-    warp_aux_tile    that, cached per (alias, source, tile)   -> 05 section 4
+    burn_to_tile     a vector source's features               -> the same grid (`.vector`)
+    warp_aux_tile    either, cached per (alias, source, tile) -> 05 section 4
     warp_ortho_tile  that, cached per (granule, role, tile)   -> 12 section 2
     BlockAux         the accessor a Scorer or a map-space PixelMask actually sees
 
@@ -63,7 +64,7 @@ RESAMPLING: Mapping[str, Resampling] = {
     "average": Resampling.average,
 }
 
-AUX_NOT_BUILT = "is not built (05 section 3); only raster() is in this slice"
+AUX_NOT_BUILT = "is not built (05 section 3); only raster() and vector() are"
 
 
 class AuxError(RuntimeError):
@@ -81,6 +82,10 @@ class AuxSource:
     the order declared. `paths` are LOCAL files and are empty for a source with a remote part
     until the run stages it (`stage_aux`), which happens once, before the first stage, so that
     "a run never depends on third-party uptime" (05 section 6, question 1) holds from there on.
+
+    A `kind: vector` source is burned, not warped: `burn` names the integer field whose value a
+    feature marks its cells with (None marks them 1) and `all_touched` says which cells a
+    feature marks. Both decide the raster, so both are in its key. `resampling` does not apply.
     """
 
     alias: str
@@ -91,10 +96,17 @@ class AuxSource:
     resampling: str
     etag: str | None = None
     uris: tuple[str, ...] = ()
+    burn: str | None = None
+    all_touched: bool | None = None
+
+    @property
+    def vector(self) -> bool:
+        return self.kind == "vector"
 
     @property
     def nodata(self) -> float:
-        """NaN for a continuous source; a categorical one uses 0, the reserved "nothing" id."""
+        """NaN for a continuous source; a categorical or vector one uses 0, the reserved
+        "nothing" id - for a vector, "no feature here"."""
         return float("nan") if self.kind == "continuous" else 0.0
 
     @property
@@ -102,9 +114,12 @@ class AuxSource:
         return "float32" if self.kind == "continuous" else "uint8"
 
     def to_doc(self) -> dict[str, Any]:
-        return {"uri": self.uri, "paths": [str(p) for p in self.paths], "digest": self.digest,
-                "kind": self.kind, "resampling": self.resampling, "etag": self.etag,
-                "uris": list(self.uris)}
+        doc = {"uri": self.uri, "paths": [str(p) for p in self.paths], "digest": self.digest,
+               "kind": self.kind, "resampling": self.resampling, "etag": self.etag,
+               "uris": list(self.uris)}
+        if self.vector:             # absent for a raster, so a raster's plan entry is unchanged
+            doc |= {"burn": self.burn, "all_touched": self.all_touched}
+        return doc
 
     @classmethod
     def from_doc(cls, alias: str, doc: Mapping[str, Any]) -> AuxSource:
@@ -112,7 +127,8 @@ class AuxSource:
                    paths=tuple(Path(p) for p in doc.get("paths", ())),
                    digest=str(doc["digest"]), kind=str(doc["kind"]),
                    resampling=str(doc["resampling"]), etag=doc.get("etag"),
-                   uris=tuple(str(u) for u in doc.get("uris", ())))
+                   uris=tuple(str(u) for u in doc.get("uris", ())),
+                   burn=doc.get("burn"), all_touched=doc.get("all_touched"))
 
 
 def file_digest(path: Path, *, chunk: int = 1 << 20) -> str:
@@ -257,7 +273,8 @@ def aux_key_for(cache: CacheRoot, tile: TileRef, source: AuxSource, pad: int = 0
     `pad` is the run's tile pad (`TileExtent`, the scorer halo): a padded warp is another file.
     """
     inputs = aux_inputs(source.alias, source.digest, tile.grid, source.resampling,
-                        WARP_ALGO_VERSION, pad=pad)
+                        WARP_ALGO_VERSION, pad=pad,
+                        burn=(source.burn, bool(source.all_touched)) if source.vector else None)
     return cache.key("aux", tile.grid.id, tile, inputs)
 
 
@@ -276,12 +293,22 @@ def warp_aux_tile(cache: CacheRoot, tile: TileRef, source: AuxSource, pad: int =
                        f"{tile.ty}) cannot be warped; a run stages and warps aux before its "
                        "first stage (05 section 5)")
     area = TileExtent(tile, pad) if pad else tile
-    data = warp_to_tile(source.paths, area, resampling=source.resampling,
-                        dtype=source.dtype, nodata=source.nodata)
-    cache.write_file(key, lambda p: write_raster(
-        p, data, area, nodata=source.nodata,
-        tags={"alias": source.alias, "source_uri": source.uri, "source_digest": source.digest,
-              "resampling": source.resampling, "warp_algo_version": WARP_ALGO_VERSION}))
+    tags = {"alias": source.alias, "source_uri": source.uri, "source_digest": source.digest,
+            "warp_algo_version": WARP_ALGO_VERSION}
+    if source.vector:
+        from stratum.ancillary.vector import burn_to_tile
+
+        if source.all_touched is None:
+            raise AuxError(f"aux source {source.alias!r} is a vector with no all_touched; it "
+                           "is declared, never defaulted (05 section 2)")
+        data = burn_to_tile(source.paths, area, burn=source.burn,
+                            all_touched=source.all_touched)
+        tags |= {"burn": source.burn or "", "all_touched": source.all_touched}
+    else:
+        data = warp_to_tile(source.paths, area, resampling=source.resampling,
+                            dtype=source.dtype, nodata=source.nodata)
+        tags |= {"resampling": source.resampling}
+    cache.write_file(key, lambda p: write_raster(p, data, area, nodata=source.nodata, tags=tags))
     return key
 
 
@@ -346,7 +373,10 @@ class BlockAux(AuxAccessor):
     checking afterwards: an undeclared read cannot produce a key that lies (05 section 5,
     06 section 3 rule 5) because there is nothing to read it from.
 
-    Only `raster` is built. The rest raise, naming 05, exactly as `NullAux` does.
+    `raster` and `vector` are built, and are one read: a vector source was burned onto the tile
+    when a raster would have been warped. Each refuses the other's kind of source, so a plugin
+    cannot mistake a burned presence for a class map. The rest raise, naming 05, as `NullAux`
+    does.
     """
 
     def __init__(self, keys: Mapping[str, CacheKey], sources: Mapping[str, AuxSource],
@@ -364,14 +394,27 @@ class BlockAux(AuxAccessor):
                 f"raster({alias!r}, date=/epoch=): date-keyed aux is not built (05 section 2). "
                 "Resolving 'the nearest date that exists' needs a listing of what exists, and a "
                 "run never queries a catalogue (02 section 6); declare a static source.")
+        return self._tile_array(alias, vector=False)
+
+    def vector(self, alias: str) -> np.ndarray:
+        """The source's features burned onto the block: 0 where there is none, else the burned
+        value (05 section 3)."""
+        return self._tile_array(alias, vector=True)
+
+    def _tile_array(self, alias: str, *, vector: bool) -> np.ndarray:
         if alias not in self._keys:
             declared = sorted(self._keys) or ["nothing"]
             raise AuxError(
                 f"aux alias {alias!r} is not declared for this run; declared: {declared}. A "
                 "plugin must list what it reads in `required_aux` and the manifest must declare "
                 "it in `aux` - an undeclared read makes a cache key that lies (05 section 5).")
+        source = self._sources[alias]
+        if source.vector != vector:
+            raise AuxError(
+                f"aux alias {alias!r} is declared kind: {source.kind}; read it with "
+                f"{'vector' if source.vector else 'raster'}({alias!r}), not "
+                f"{'vector' if vector else 'raster'}() (05 section 3)")
         if alias not in self._cached:
-            source = self._sources[alias]
             key = self._keys[alias]
             # Go through the cache, never straight to the path. On a bucket root `key.path` is a
             # node-local MIRROR, and the planner's warp went to the bucket - so on a worker the
@@ -389,9 +432,6 @@ class BlockAux(AuxAccessor):
         return self._cached[alias]
 
     # -- 05 section 3, not built in this slice ------------------------------------------------
-    def vector(self, alias: str) -> np.ndarray:
-        raise NotImplementedError(f"vector({alias!r}) {AUX_NOT_BUILT}")
-
     def features(self, alias: str, *, margin: float = 0.0) -> Sequence[BaseGeometry]:
         raise NotImplementedError(f"features({alias!r}) {AUX_NOT_BUILT}")
 

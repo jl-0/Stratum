@@ -343,6 +343,9 @@ class AuxSpec(Strict):
                              "use nearest or mode (05 section 2)")
         if self.kind != "vector" and (self.burn is not None or self.all_touched is not None):
             raise ValueError("burn and all_touched apply to kind: vector only")
+        if self.kind == "vector" and self.all_touched is None:
+            raise ValueError("a vector needs all_touched: true marks every cell a feature "
+                             "touches, false only cells whose centre it covers (05 section 2)")
         if self.max_age is not None and self.temporal not in ("nearest", "previous"):
             raise ValueError("max_age applies to temporal: nearest | previous")
         if self.temporal is not None and not all("{date}" in u for u in self.uris):

@@ -155,6 +155,7 @@ carry plugins this table does not know about.
 | `soil_fraction` | `SoilFraction` | map | `frcov` role | Require soil fraction ≥ threshold. See §4. |
 | `cos_i` | `CosineI` | map | `cos_i` alias (L1B OBS band 8, 0-based) | Require cos(i) ≥ `min_cos_i` (0.3); non-finite is invalid. `i` is the angle between the sun and the local surface normal, so this drops sun-grazed slopes as well as low sun. `alias` renames the band it reads. |
 | `landcover` | `Landcover` | map | an **aux** alias | Drop cells whose land cover cannot carry a surface mineral signal — open water, built-up, closed canopy. Classes are named, not numbered; `codes` defaults to ESA WorldCover's and **must** be passed for any other product ([05 §7](05-ancillary-data.md) question 4). |
+| `region` | `Region` | map | a **vector aux** alias | Drop cells by whether a declared vector source covers them ([05 §2](05-ancillary-data.md)): `drop: inside` for outlines of ground to leave out (lakes, reservoirs), `drop: outside` for an outline of the ground to keep (a land outline, so a coastline removes open ocean). `drop` is required. |
 
 **No along-track trimming.** EMIT is a push-broom collecting one continuous strip; granule
 boundaries in the along-track direction are a download convenience with no physical meaning, so

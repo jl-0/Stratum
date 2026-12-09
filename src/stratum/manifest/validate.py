@@ -47,9 +47,9 @@ def _roles_and_aux(obj: Any, where: str, m: Manifest, problems: list[str]) -> No
 
 
 #: Aux source kinds the accessor can actually serve (05 section 3). The rest of `AuxAccessor`
-#: - vector, features, distance, table - is specified and not built, so a manifest naming one is
+#: - features, distance, table - is specified and not built, so a manifest naming one is
 #: refused here rather than in a worker.
-AUX_KINDS_BUILT = ("continuous", "categorical")
+AUX_KINDS_BUILT = ("continuous", "categorical", "vector")
 
 
 def _aux_source_problems(alias: str, spec: Any) -> list[str]:
@@ -63,8 +63,8 @@ def _aux_source_problems(alias: str, spec: Any) -> list[str]:
     where = f"aux.{alias}"
     if spec.kind not in AUX_KINDS_BUILT:
         problems.append(f"{where}: kind {spec.kind!r} is not built; the accessor serves "
-                        f"{list(AUX_KINDS_BUILT)} through raster() and vector/features/distance/"
-                        "table still raise (05 section 3)")
+                        f"{list(AUX_KINDS_BUILT)} through raster() and vector(); features/"
+                        "distance/table still raise (05 section 3)")
     if spec.temporal is not None:
         problems.append(f"{where}: temporal {spec.temporal!r} is not built (05 section 2). "
                         "Resolving a date against `{date}` means finding the nearest date that "

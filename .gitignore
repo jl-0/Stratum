@@ -65,3 +65,5 @@ plugins/wheels/*.whl
 # Internal notes and meeting records: local only, never committed, never cited (CLAUDE.md).
 docs/notes/
 refs/*transcript*
+# vector outlines prepared by scripts/prepare-water.py: data, staged with the manifest
+examples/*/water/

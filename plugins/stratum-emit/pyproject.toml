@@ -55,6 +55,7 @@ slit_dust     = "stratum_emit.masks:SlitDust"
 l2a_standard  = "stratum_emit.masks:L2AStandard"
 soil_fraction = "stratum_emit.masks:SoilFraction"
 landcover     = "stratum_emit.masks:Landcover"
+region        = "stratum_emit.masks:Region"
 cos_i         = "stratum_emit.masks:CosineI"
 
 [project.entry-points."stratum.readers"]

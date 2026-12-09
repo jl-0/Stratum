@@ -276,10 +276,12 @@ replacement.</p>
     all_touched: true</code></pre>
 <div class="warn">
   <span class="label">What runs today</span>
-  <p><code>kind: continuous</code> and <code>categorical</code> over <code>https://</code> and
-  <code>file://</code>. <code>uri</code> is one string <strong>or a list</strong>: a global
+  <p><code>kind: continuous</code>, <code>categorical</code> and <code>vector</code> over
+  <code>https://</code> and <code>file://</code>. A vector source is one file of polygons or
+  lines in any format GDAL reads (GeoJSON, FlatGeobuf, GeoPackage); prefer one with a spatial
+  index for anything large. <code>uri</code> is one string <strong>or a list</strong>: a global
   raster ships as a tile set, so an AOI wider than one tile needs several mosaicked. They
-  composite later-over-earlier, so the order is part of the source's identity. No globbing. <code>vector</code> and
+  composite later-over-earlier, so the order is part of the source's identity. No globbing.
   <code>table</code> sources, <code>temporal</code> in any form, and <code>s3://</code> are each
   refused at validation with the spec section named &mdash; a manifest never discovers them in a
   worker.</p>
@@ -296,8 +298,8 @@ replacement.</p>
 <tr><td><code>resampling</code></td><td>yes for rasters</td><td><code>nearest</code> | <code>bilinear</code> | <code>cubic</code> | <code>mode</code> | <code>average</code></td></tr>
 <tr><td><code>temporal</code></td><td>no</td><td><code>nearest</code> | <code>previous</code> — relative to the date a plugin passes, within <code>max_age</code>; <code>epoch</code> — resolved once at each epoch's start</td></tr>
 <tr><td><code>max_age</code></td><td>no</td><td>ISO 8601 period; beyond it the source is treated as missing</td></tr>
-<tr><td><code>burn</code></td><td>vector only</td><td>Attribute to rasterize</td></tr>
-<tr><td><code>all_touched</code></td><td>vector only</td><td><code>true</code> burns any touched cell; <code>false</code> uses centroids</td></tr>
+<tr><td><code>burn</code></td><td>vector only, optional</td><td>Integer field (1&ndash;255) whose value a feature marks its cells with. Left out, every feature marks its cells 1</td></tr>
+<tr><td><code>all_touched</code></td><td>yes for a vector</td><td><code>true</code> marks any cell a feature touches; <code>false</code> only cells whose centre it covers</td></tr>
 </tbody>
 </table>
 </div>

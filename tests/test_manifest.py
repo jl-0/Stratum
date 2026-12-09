@@ -336,8 +336,12 @@ def test_aux_kind_and_resampling_must_agree(tmp_path):
     m = loaded(tmp_path, lambda d: d.update(aux={
         "snow": {"uri": "s3://b/{date}.tif", "kind": "categorical", "resampling": "nearest",
                  "temporal": "nearest", "max_age": "P3D"},
-        "claims": {"uri": "s3://b/c.parquet", "kind": "vector", "burn": "type"}}))
+        "claims": {"uri": "s3://b/c.parquet", "kind": "vector", "burn": "type",
+                   "all_touched": True}}))
     assert m.aux["claims"].resampling is None
+    with pytest.raises(ValidationError, match="needs all_touched"):
+        loaded(tmp_path, lambda d: d.update(
+            aux={"lakes": {"uri": "lakes.geojson", "kind": "vector"}}))
 
 
 class GoodReducer:

@@ -166,8 +166,10 @@ arrays; in block space they are plain arrays and <code>valid</code> is beside th
 <p>Addressed by <strong>manifest alias, never URI</strong>. An undeclared alias raises; it does
 not fall back to opening a path.</p>
 <div class="warn">
-  <span class="label">Only <code>raster()</code> is built</span>
-  <p>And only for static sources. <code>vector</code>, <code>features</code>,
+  <span class="label">Only <code>raster()</code> and <code>vector()</code> are built</span>
+  <p>And only for static sources. <code>vector(alias)</code> returns a vector source's features
+  burned onto the block: 0 where there is none, else the burned value. Each of the two refuses
+  a source declared as the other's kind. <code>features</code>,
   <code>distance</code>, <code>table</code> and <code>granule_index</code> raise, naming
   <a href="../specs/05-ancillary-data.md">05 &sect;3</a>, as does <code>raster(alias, date=)</code>.
   The accessor is built per block and holds the warp keys the snapshot key was built from, so it

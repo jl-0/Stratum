@@ -309,7 +309,8 @@ def glt_inputs(granule_id: str, grid: GridDef, max_distance: float | None, regri
 
 
 def aux_inputs(alias: str, digest: str, grid: GridDef, resampling: str,
-               warp_algo_version: int, pad: int = 0) -> dict[str, Any]:
+               warp_algo_version: int, pad: int = 0,
+               burn: tuple[str | None, bool] | None = None) -> dict[str, Any]:
     """Aux warp key: source x tile x grid x resampling (06 section 2). The tile is in the key's
     path, so it is not a field here.
 
@@ -324,6 +325,10 @@ def aux_inputs(alias: str, digest: str, grid: GridDef, resampling: str,
     `warp_algo_version` is the 06 section 3 rule 2 guard: without it a fix to the warp serves
     stale rasters forever. `stratum.ancillary.ALGO_HASH` records it against the module's content
     hash and a test fails when the module changes without a bump.
+
+    `burn` is given for a vector source: `(field, all_touched)`, the two declarations that
+    decide which cells its features mark and with what. It replaces `resampling`, which does not
+    apply, and is absent for a raster, so every raster key is the one it always was.
     """
     inputs = {
         "artifact_type": "aux",
@@ -333,6 +338,10 @@ def aux_inputs(alias: str, digest: str, grid: GridDef, resampling: str,
         "resampling": resampling,
         "warp_algo_version": int(warp_algo_version),
     }
+    if burn is not None:
+        del inputs["resampling"]
+        inputs["burn"] = burn[0]
+        inputs["all_touched"] = bool(burn[1])
     if pad:                         # as `glt_inputs`: absent at 0, so unpadded keys are unchanged
         inputs["pad"] = int(pad)
     return inputs

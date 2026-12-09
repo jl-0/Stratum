@@ -247,4 +247,34 @@ class Landcover:
         return ok
 
 
-__all__ = ["CosineI", "EdgeTrim", "L2AStandard", "Landcover", "SlitDust", "SoilFraction"]
+class Region:
+    """Drop cells by whether a declared vector source covers them.
+
+    The vector twin of `Landcover`, for ground truth that comes as outlines rather than as a
+    class raster: lakes and reservoirs to leave out (`drop: inside`), or a land outline to stay
+    within (`drop: outside`, which is how a coastline removes open ocean). The source is declared
+    in `aux` as `kind: vector`; which cells a feature marks is that declaration's `all_touched`,
+    not this mask's business.
+
+    `drop` has no default. A water outline and a land outline are opposite statements, and a
+    mask that guessed would silently deliver the lakes and drop the shore.
+    """
+
+    space = "map"
+    required_roles: tuple[str, ...] = ()
+
+    def __init__(self, alias: str, drop: str) -> None:
+        if drop not in ("inside", "outside"):
+            raise ValueError("Region: drop is 'inside' (the features are ground to leave out) "
+                             "or 'outside' (the features are the ground to keep)")
+        self.alias = alias
+        self.drop = drop
+        self.required_aux = (alias,)
+
+    def valid(self, obs: ObsWindow, aux: AuxAccessor) -> np.ndarray:
+        covered = np.asarray(aux.vector(self.alias)) != 0
+        return ~covered if self.drop == "inside" else covered
+
+
+__all__ = ["CosineI", "EdgeTrim", "L2AStandard", "Landcover", "Region", "SlitDust",
+           "SoilFraction"]

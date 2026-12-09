@@ -244,10 +244,10 @@ def test_date_keyed_aux_is_refused_by_name(tmp_path):
 
 
 def test_the_rest_of_the_accessor_still_refuses(tmp_path):
-    """05 section 3: only raster() is built, and the others say so rather than returning
-    something plausible."""
+    """05 section 3: raster() and vector() are built, and the others say so rather than
+    returning something plausible."""
     aux = BlockAux({}, {}, BlockRef(TILE, 0, 0))
-    for call in (lambda: aux.vector("x"), lambda: aux.features("x"),
+    for call in (lambda: aux.features("x"),
                  lambda: aux.distance("x"), lambda: aux.table("x"),
                  lambda: aux.granule_index):
         with pytest.raises(NotImplementedError, match="05 section 3"):
@@ -692,3 +692,196 @@ def test_the_run_warps_only_what_is_missing_and_stages_only_then(tmp_path):
     assert store.opens == [uri, uri], "only the missing tile was warped, from one staging"
     assert warp_aux_for_tiles(cache, [TILE, east], sources, store=store) == 0
     assert store.opens == [uri, uri], "nothing was missing, so nothing was staged"
+
+
+# ------------------------------------------------------------- 05 section 2: vector sources
+def write_features(path, features, crs="EPSG:4326"):
+    """A GeoJSON of `(shapely geometry, properties)` pairs. `crs=None` writes no CRS member,
+    which GeoJSON reads as WGS 84; any other is written the pre-RFC way GDAL still honours."""
+    import json
+
+    import shapely
+
+    doc = {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": dict(props),
+         "geometry": shapely.geometry.mapping(geom)} for geom, props in features]}
+    if crs and crs != "EPSG:4326":
+        doc["crs"] = {"type": "name", "properties": {"name": crs}}
+    path.write_text(json.dumps(doc))
+    return path
+
+
+def vector_for(path, alias="lakes", burn=None, all_touched=True):
+    paths = (path,) if not isinstance(path, (list, tuple)) else tuple(path)
+    return AuxSource(alias=alias, uri=f"file://{paths[0]}", paths=paths,
+                     digest=sources_digest(paths), kind="vector", resampling="None",
+                     burn=burn, all_touched=all_touched)
+
+
+def left_half():
+    """The tile's left half: x 0..0.01 of its 0..0.02, the full height."""
+    from shapely.geometry import box
+    return box(0.0, 0.0, 0.01, 0.02)
+
+
+def test_features_are_burned_onto_the_tile_grid(tmp_path):
+    """A polygon becomes cells: 1 where it lies, 0 where nothing does, on the tile's own
+    lattice, so everything after the tile cache treats it as a raster."""
+    from stratum.ancillary.vector import burn_to_tile
+
+    out = burn_to_tile([write_features(tmp_path / "a.geojson", [(left_half(), {})])], TILE,
+                       burn=None, all_touched=False)
+    assert out.shape == (20, 20) and out.dtype == np.uint8
+    assert (out[:, :10] == 1).all() and (out[:, 10:] == 0).all()
+
+
+def test_all_touched_and_centre_are_different_answers(tmp_path):
+    """The reason it is declared: a sliver crossing no cell centre marks nothing by centre and
+    a whole column of cells when every touched cell counts."""
+    from shapely.geometry import box
+
+    from stratum.ancillary.vector import burn_to_tile
+
+    sliver = write_features(tmp_path / "s.geojson", [(box(0.0051, 0.0, 0.0054, 0.02), {})])
+    assert burn_to_tile([sliver], TILE, burn=None, all_touched=False).sum() == 0
+    touched = burn_to_tile([sliver], TILE, burn=None, all_touched=True)
+    assert (touched[:, 5] == 1).all() and touched.sum() == 20
+
+
+def test_a_named_field_is_what_gets_burned_and_later_features_win(tmp_path):
+    from shapely.geometry import box
+
+    from stratum.ancillary.vector import burn_to_tile
+
+    path = write_features(tmp_path / "c.geojson", [
+        (left_half(), {"cls": 3}), (box(0.0, 0.0, 0.005, 0.02), {"cls": 7})])
+    out = burn_to_tile([path], TILE, burn="cls", all_touched=False)
+    assert (out[:, :5] == 7).all() and (out[:, 5:10] == 3).all() and (out[:, 10:] == 0).all()
+
+
+def test_a_vector_in_another_crs_comes_back_on_the_grid(tmp_path):
+    """05 section 1: the plugin never sees a CRS. The same half-tile, written in Web Mercator."""
+    from rasterio.warp import transform_geom
+    from shapely.geometry import mapping, shape
+
+    from stratum.ancillary.vector import burn_to_tile
+
+    merc = shape(transform_geom("EPSG:4326", "EPSG:3857", mapping(left_half())))
+    path = write_features(tmp_path / "m.geojson", [(merc, {})], crs="EPSG:3857")
+    out = burn_to_tile([path], TILE, burn=None, all_touched=False)
+    assert (out[:, :10] == 1).all() and (out[:, 10:] == 0).all()
+
+
+def test_features_that_miss_the_tile_burn_nothing(tmp_path):
+    from shapely.geometry import box
+
+    from stratum.ancillary.vector import burn_to_tile
+
+    far = write_features(tmp_path / "far.geojson", [(box(5.0, 5.0, 5.1, 5.1), {})])
+    assert not burn_to_tile([far], TILE, burn=None, all_touched=True).any()
+
+
+def test_a_vector_that_cannot_be_burned_is_refused_by_name(tmp_path):
+    """Plan time, not a worker: a misspelt field, a field that is not an integer, a value the
+    raster cannot hold, a file that is not a vector."""
+    from stratum.ancillary.vector import VectorError, burn_to_tile, vector_problem
+
+    path = write_features(tmp_path / "v.geojson", [(left_half(), {"cls": 3, "name": "a"})])
+    assert vector_problem(path, None) is None and vector_problem(path, "cls") is None
+    assert "no field 'clss'" in vector_problem(path, "clss")
+    assert "integer" in vector_problem(path, "name")
+    (tmp_path / "junk.geojson").write_text("not a vector")
+    assert "could not be read" in vector_problem(tmp_path / "junk.geojson", None)
+    big = write_features(tmp_path / "big.geojson", [(left_half(), {"cls": 300})])
+    with pytest.raises(VectorError, match="1..255"):
+        burn_to_tile([big], TILE, burn="cls", all_touched=True)
+
+
+def test_a_vectors_key_moves_with_what_decides_its_raster(tmp_path):
+    """06 section 2: content, the burned field and all_touched. A raster's key carries neither
+    field, so every raster key is the one it was before vectors were built."""
+    import dataclasses
+
+    cache = CacheRoot(tmp_path / "root")
+    base = vector_for(write_features(tmp_path / "a.geojson", [(left_half(), {"cls": 3})]))
+    key = aux_key_for(cache, TILE, base)
+    assert key.inputs["all_touched"] is True and key.inputs["burn"] is None
+    assert "resampling" not in key.inputs
+    for other in (dataclasses.replace(base, all_touched=False),
+                  dataclasses.replace(base, burn="cls")):
+        assert aux_key_for(cache, TILE, other).hash != key.hash
+    raster = source_for(aligned_source(tmp_path, np.full((20, 20), 4, "uint8")))
+    assert not {"burn", "all_touched"} & set(aux_key_for(cache, TILE, raster).inputs)
+
+
+def test_the_accessor_serves_a_vector_and_keeps_the_two_kinds_apart(tmp_path):
+    cache = CacheRoot(tmp_path / "root")
+    lakes = vector_for(write_features(tmp_path / "a.geojson", [(left_half(), {})]))
+    cover = source_for(aligned_source(tmp_path, np.full((20, 20), 4, "uint8")))
+    keys = {s.alias: warp_aux_tile(cache, TILE, s) for s in (lakes, cover)}
+    assert cache.hit(keys["lakes"]) and warp_aux_tile(cache, TILE, lakes) == keys["lakes"]
+
+    aux = BlockAux(keys, {"lakes": lakes, "landcover": cover}, BlockRef(TILE, 1, 0), cache)
+    out = aux.vector("lakes")               # the upper-right block: columns 10..19, no lake
+    assert out.shape == (10, 10) and not out.any()
+    assert BlockAux(keys, {"lakes": lakes}, BlockRef(TILE, 0, 0), cache).vector("lakes").all()
+    with pytest.raises(AuxError, match="kind: vector"):
+        aux.raster("lakes")
+    with pytest.raises(AuxError, match="kind: categorical"):
+        aux.vector("landcover")
+    assert AuxSource.from_doc("lakes", lakes.to_doc()) == lakes           # plan.json round trip
+    assert "burn" not in cover.to_doc(), "a raster's plan entry must not change"
+
+
+def test_a_vector_source_is_checked_and_identified_at_plan_time(tmp_path):
+    from types import SimpleNamespace
+
+    from stratum.plan.run import PlanError, declare_aux
+
+    path = write_features(tmp_path / "lakes.geojson", [(left_half(), {"cls": 3})])
+
+    def manifest(burn):
+        return SimpleNamespace(aux={"lakes": SimpleNamespace(
+            uris=["lakes.geojson"], kind="vector", resampling=None, burn=burn,
+            all_touched=True)})
+
+    source = declare_aux(manifest("cls"), FakeRemote({}), manifest_dir=tmp_path)["lakes"]
+    assert source.vector and source.burn == "cls" and source.all_touched is True
+    assert source.digest == file_digest(path) and source.paths == (path.resolve(),)
+    with pytest.raises(PlanError, match="no field 'depth'"):
+        declare_aux(manifest("depth"), FakeRemote({}), manifest_dir=tmp_path)
+
+
+def test_a_region_mask_drops_what_a_vector_covers_through_the_whole_resolve_path(tmp_path):
+    """The vector twin of the land-cover test above: the mask declares an alias, the manifest a
+    vector source, and the cells under its features are invalid in the snapshot a worker
+    writes. `drop: outside` is the same outline read the other way."""
+    from stratum_emit.masks import Region
+    from synthetic import NadirScorer, build_plan, two_overlapping
+
+    from stratum.resolve import PluginBinding, read_snapshot, resolve_block
+
+    item = {"tile": [0, 0], "epoch": ["2026-06-01T00:00:00+00:00", "2026-07-01T00:00:00+00:00"],
+            "block": [0, 0]}
+    seen = {}
+    for drop in ("inside", "outside"):
+        root = tmp_path / drop
+        root.mkdir()
+        plan = build_plan(root, two_overlapping(), scorer=NadirScorer())
+        tile = TileRef(plan.grid, 0, 0)
+        source = vector_for(write_features(root / "lakes.geojson", [(left_half(), {})]))
+        plan.aux_sources = {"lakes": source}
+        plan.masks = [*plan.masks, PluginBinding(
+            ref="region", version="test", params={"alias": "lakes", "drop": drop},
+            instance=Region("lakes", drop))]
+        warp_aux_tile(plan.cache, tile, source)
+        key = resolve_block(item, plan)
+        assert key.inputs["aux_keys"] == [aux_key_for(plan.cache, tile, source).hash]
+        seen[drop] = (read_snapshot(key.path)["valid"].any(),
+                      read_snapshot(resolve_block({**item, "block": [1, 0]}, plan).path)
+                      ["valid"].any())
+    # block (0, 0) is the lake half and block (1, 0) the dry half
+    assert seen["inside"] == (False, True), "cells under the lake must be invalid"
+    assert seen["outside"] == (True, False), "cells outside the outline must be invalid"
+    with pytest.raises(ValueError, match="inside"):
+        Region("lakes", "both")

@@ -1,0 +1,295 @@
+# CONUS 2024, groups 1 and 2 selected independently, WITHOUT the land-cover map and WITHOUT
+# fractional cover: water is dropped by vector outlines instead (the full CONUS box).
+#
+#     pixi run python scripts/prepare-water.py <GSHHS_f_L1.shp> <HydroLAKES_polys_v10.shp> \
+#         examples/emit-conus-2024/water          # once: writes the two files `aux` names
+#     pixi run stratum validate -m examples/emit-conus-2024/manifest-groups-no-landcover.yaml
+#     make cloud-run-detached MANIFEST=examples/emit-conus-2024/manifest-groups-no-landcover.yaml
+#
+# ./manifest-groups.yaml with two inputs taken out and one put in, to see what the filtered
+# runs remove:
+#
+#   out  ESA WorldCover. Its built-up class covers bare rock that is not urban (a working
+#        quarry's floor) and so does its water class in places; the CONUS runs dropped both.
+#   out  EMITL2BFRCOV - the `frcov`, `pv` and `npv` roles, the three layers that deliver them,
+#        and the bare-ground weight. FRCOV is fill wherever its own quality flag is set, and
+#        that flag takes "urban" from the same WorldCover class; a role's fill makes the look
+#        invalid, so reading FRCOV at all removes the same ground.
+#   in   two vector outlines (05 section 2), burned onto the grid and read by `region`:
+#        `land`  - GSHHG full-resolution level 1, the land side of the coast. Cells whose centre
+#                  is outside it are open ocean and are dropped, which is what `on_missing:
+#                  reject` did with WorldCover's missing ocean tiles.
+#        `lakes` - HydroLAKES v1.0, lakes and reservoirs of 10 ha and more. Cells an outline
+#                  touches are dropped.
+#
+# What this run therefore does NOT mask, and the filtered runs did: built-up ground, water
+# bodies under 10 ha or missing from HydroLAKES (the L2A water flag still applies), and snow
+# and ice - FRCOV's quality flag was the only snow screen (NDSI > 0.4). Looks are ranked on
+# nine measures, not ten: there is no bare-ground term.
+#
+# The outlines are data, not code: `water/` is git-ignored and is staged with this directory.
+
+run_id: cm-groups-conus-2024-nolc
+description: CONUS 2024, groups 1 and 2 selected independently, no land cover or fractional cover, water by vector outline
+
+grid:                               # the EMIT L3 gridded-reflectance lattice
+  crs: EPSG:4326
+  resolution: [0.00055, -0.00055]
+  origin: [-0.000275, -0.000275]
+  tile_size: 0.55
+  block_size: 500                   # the memory knob for a stack scorer: resolve keeps every look's
+                                    #   block window. `stratum plan` prints the estimate.
+  regrid_method: kdtree
+
+aoi:
+  bbox: [-125.0, 24.0, -66.0, 50.0]   # west, south, east, north
+
+time:
+  start: 2024-01-01
+  end:   2025-01-01
+  epoch: P1Y                        # ONE epoch: the consensus is over every look of the year
+  deliver: P1Y
+
+inputs:
+  index_location: ./index
+  source:
+    kind: cmr
+    provider: LPCLOUD
+    prefer: https
+    patterns:                       # the reprocessed archive: every product at V002, and the
+      EMITL2BMIN:                   #   mask one version ahead at V003. Each collection also
+        version: "002"              #   publishes the older version, so the version is pinned
+        assets:                     #   here and the catalogue search is filtered on it.
+          MIN: "EMIT_L2B_MIN_002_*.nc"
+          MINUNCERT: "EMIT_L2B_MINUNCERT_002_*.nc"
+      EMITL1BRAD:
+        version: "002"
+        assets:
+          OBS: "EMIT_L1B_OBS_002_*.nc"
+      EMITL2AMASK:
+        version: "003"
+        assets:
+          MASK: "EMIT_L2A_MASK_003_*.nc"
+  roles:
+    geometry: {collection: EMITL1BRAD, asset: OBS, var: obs}
+    mineral_1:
+      collection: EMITL2BMIN
+      var: group_1_mineral_id
+      class_table:
+        source: embedded
+        path: /mineral_metadata
+        key: index
+        attributes: [name, record, library, group]
+        identity: [collection_version, build_version]
+    depth_1: {collection: EMITL2BMIN, var: group_1_band_depth}
+    mineral_2:
+      collection: EMITL2BMIN
+      var: group_2_mineral_id
+      class_table:
+        source: embedded
+        path: /mineral_metadata
+        key: index
+        attributes: [name, record, library, group]
+        identity: [collection_version, build_version]
+    depth_2: {collection: EMITL2BMIN, var: group_2_band_depth}
+    mineral_unc:   {collection: EMITL2BMIN, asset: MINUNCERT, var: group_1_band_depth_unc}
+    mineral_2_unc: {collection: EMITL2BMIN, asset: MINUNCERT, var: group_2_band_depth_unc}
+    mineral_fit:   {collection: EMITL2BMIN, asset: MINUNCERT, var: group_1_fit}
+    mineral_2_fit: {collection: EMITL2BMIN, asset: MINUNCERT, var: group_2_fit}
+    mask: {collection: EMITL2AMASK, var: mask}
+  band_aliases:
+    view_zenith:  {role: geometry, band: 2}
+    solar_zenith: {role: geometry, band: 4}
+    path_length:  {role: geometry, band: 0}
+    cos_i:        {role: geometry, band: 8}
+    cloud_prob:   {role: mask, match: {name: "SpecTf-Cloud Probability"}}   # by NAME: band 4 of
+                                          #   the seven V003 carries, band 8 of V002's eleven
+
+aux:
+  land:                             # GSHHG 2.3.7 full resolution, level 1 (LGPL)
+    uri: water/conus-land.fgb
+    kind: vector
+    all_touched: false              # a cell is land when its centre is
+  lakes:                            # HydroLAKES v1.0 (CC-BY 4.0)
+    uri: water/conus-lakes.fgb
+    kind: vector
+    all_touched: true               # a cell a lake touches at all is water
+
+granule_filter:
+  - {max_cloud_fraction: 0.8, on_missing: fail}
+  - {max_solar_zenith: 70}
+
+pixel_mask:
+  - {ref: edge_trim, columns: 7}
+  # Cloud is the SpecTf classifier's flag, not `cloud` + `dilated_cloud`: the dilated flag is a
+  # fixed several-kilometre buffer and removes clear ground beside any cloud. `spectf_buffer`
+  # trims the cloud's own margin instead, in sensor pixels; keep it at 3 or below. V003 carries
+  # no spacecraft flag. If SpecTf proves too aggressive over bright ground, list `cloud` beside
+  # `spectf_cloud` for the union of the two.
+  - {ref: l2a_standard, flags: [spectf_cloud, cirrus, water], spectf_buffer: 2}
+  # Water from outlines, not from a land-cover class. Open ocean is everything outside the
+  # land outline - bright water the L2A flag misses (glint, haze) otherwise comes through as
+  # mineral identifications - and lakes are what the lake outlines cover.
+  - {ref: region, alias: land, drop: outside}
+  - {ref: region, alias: lakes, drop: inside}
+  - {ref: cos_i, min_cos_i: 0.3}
+
+scorer:
+  ref: mode_gated_select
+  params:
+    layers: [look_1, look_2]        # what is voted on: each look's native Tetracorder class
+    key: independent                # each group is voted on its own ...
+    select: group                   # ... and picks its own look
+    ignore: {g1: [], g2: []}
+    g2_mask_classes: []
+    min_count: 1
+    tie_break: weighted
+    vote_weight: score              # a vote is the look's quality, 1 - penalty
+    vote_power: 1.0
+    cloud_vote_power: 0.0           # > 0 also scales a vote by (1 - cloud probability)^power
+    normalize: rank                 # each metric is the look's rank in its cell; `bounds` unused
+    weights: {bd_unc: 0.2, fit: 0.2, banddepth: 0.2, cloud_prob: 0.2, scene_cloudiness: 0.2,
+              bare: 0, sza: 0.2, vza: 0.2, path_length: 0.2, airmass: 0.2}
+    aliases: {banddepth: [depth_1, depth_2]}   # this directory's role names; the rest are the defaults
+
+snapshot:
+  name: cm-groups-v002-v1
+  layers:
+    # the product: each group's consensus class, decided by the scorer
+    mineral_1:
+      kind: categorical
+      source: scorer.mode_1
+      classes: "layer:look_1"
+      aggregate: {method: vote, min_count: 1, ignore: []}
+    mineral_2:
+      kind: categorical
+      source: scorer.mode_2
+      classes: "layer:look_2"
+      aggregate: {method: vote, min_count: 1, ignore: []}
+    # what the scorer votes on. Delivered as the class of group 1's selected look
+    look_1:
+      kind: categorical
+      source: mineral_1
+      classes: source
+      aggregate: {method: vote, min_count: 1, ignore: []}
+    look_2:
+      kind: categorical
+      source: mineral_2
+      classes: source
+      aggregate: {method: vote, min_count: 1, ignore: []}
+    # group 1: the look selected for it, and its vote
+    depth_1:
+      kind: continuous
+      source: scorer.g1_depth
+      aggregate: {method: best}
+    fit_1:
+      kind: continuous
+      source: scorer.g1_fit
+      aggregate: {method: best}
+    unc_1:
+      kind: continuous
+      source: scorer.g1_unc
+      aggregate: {method: best}
+    acquired_1:
+      kind: continuous
+      source: scorer.g1_acquired
+      aggregate: {method: best}
+    penalty_1:
+      kind: continuous
+      source: scorer.g1_penalty
+      aggregate: {method: best}
+    cloud_prob_1:
+      kind: continuous
+      source: scorer.g1_cloud_prob
+      aggregate: {method: best}
+    count_1:
+      kind: continuous
+      source: scorer.g1_count
+      aggregate: {method: best}
+    votes_1:
+      kind: continuous
+      source: scorer.g1_votes
+      aggregate: {method: best}
+    voters_1:
+      kind: continuous
+      source: scorer.g1_voters
+      aggregate: {method: best}
+    vote_share_1:
+      kind: continuous
+      source: scorer.g1_vote_share
+      aggregate: {method: best}
+    runner_up_1:
+      kind: continuous
+      source: scorer.g1_runner_up
+      aggregate: {method: best}
+    # group 2: the look selected for it, and its vote
+    depth_2:
+      kind: continuous
+      source: scorer.g2_depth
+      aggregate: {method: best}
+    fit_2:
+      kind: continuous
+      source: scorer.g2_fit
+      aggregate: {method: best}
+    unc_2:
+      kind: continuous
+      source: scorer.g2_unc
+      aggregate: {method: best}
+    acquired_2:
+      kind: continuous
+      source: scorer.g2_acquired
+      aggregate: {method: best}
+    penalty_2:
+      kind: continuous
+      source: scorer.g2_penalty
+      aggregate: {method: best}
+    cloud_prob_2:
+      kind: continuous
+      source: scorer.g2_cloud_prob
+      aggregate: {method: best}
+    count_2:
+      kind: continuous
+      source: scorer.g2_count
+      aggregate: {method: best}
+    votes_2:
+      kind: continuous
+      source: scorer.g2_votes
+      aggregate: {method: best}
+    voters_2:
+      kind: continuous
+      source: scorer.g2_voters
+      aggregate: {method: best}
+    vote_share_2:
+      kind: continuous
+      source: scorer.g2_vote_share
+      aggregate: {method: best}
+    runner_up_2:
+      kind: continuous
+      source: scorer.g2_runner_up
+      aggregate: {method: best}
+    # shared: valid looks, and the cover fractions of group 1's look
+    n_valid:
+      kind: continuous
+      source: scorer.n_valid
+      aggregate: {method: best}
+
+outputs:
+  bucket: ./out
+  formats: [cog]
+  stac: true
+  colors: "@ref:colors-usgs-1995.yaml"   # the 1995 USGS Cuprite groups; unnamed classes follow on_unmapped
+  render:
+    mineral_1:
+      mapper: categorical
+      on_unmapped: grey
+      alpha_from: {band: vote_share_1, domain: [0.25, 1.0], range: [60, 255]}
+    mineral_2:
+      mapper: categorical
+      on_unmapped: grey
+      alpha_from: {band: vote_share_2, domain: [0.25, 1.0], range: [60, 255]}
+
+budget:                             # sized to admit the box, not from a measurement: 5,184 tiles
+  max_tiles: 5300                   #   in it, 7,638 V002 granules in CMR for the year
+  max_granules: 9000
+  max_vcpu_hours: 1000
+  on_exceed: fail

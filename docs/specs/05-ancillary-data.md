@@ -31,7 +31,7 @@ rule that keeps cost functions readable — and readable cost functions are the 
 | Source shape | Operation | Must be declared |
 |---|---|---|
 | Raster, different CRS/resolution | Warp to block grid | **Resampling method** |
-| Vector polygons/lines | Rasterize, burning an attribute | Field; all-touched vs centroid |
+| Vector polygons/lines | Rasterize, burning an attribute (or 1 when none is named) | **All-touched vs centre**; the field, if any |
 | Vector, as geometry | Clip to the block plus a margin; hand the plugin the features | Margin |
 | Vector, distance to nearest | Distance transform onto the block grid | Cutoff distance |
 | Swath / irregular points | KD-tree — the same path as [03](03-regrid-glt.md) | Max distance |
@@ -68,10 +68,23 @@ aux:
     kind: vector
     burn: claim_type
     all_touched: true
+  lakes:
+    uri: lakes.fgb               # no `burn`: every feature marks its cells 1
+    kind: vector
+    all_touched: true
 ```
 
 `kind` and `resampling` are both required. The reader refuses to guess: a categorical source with
 a continuous resampling method is a plan-time error, not a runtime surprise.
+
+### A vector is burned, and how is declared too
+
+A vector source takes no `resampling`. It takes `all_touched`, which is required for the same
+reason: `true` marks every cell a feature touches and `false` only the cells whose centre it
+covers, and along every shoreline those are different masks that neither raise. `burn` names an
+integer field whose value (1..255) a feature marks its cells with; left out, every feature marks
+its cells 1, which is all an outline with no useful attributes needs. 0 always means "no feature
+here". Features are burned in file order, and parts in the order listed, later over earlier.
 
 `temporal` says how a date-keyed source is resolved. `nearest` and `previous` are relative to the
 date the plugin passes — usually the granule's acquisition time — within `max_age`. `epoch`
@@ -143,16 +156,39 @@ file in place under a stable URI still invalidates correctly.
 
 ## 6. As built
 
-`stratum/ancillary/` implements §1–§4 for rasters and nothing else. What is live, and what a
-manifest is refused for, as of 2026-09-15:
+`stratum/ancillary/` implements §1–§4 for rasters and for burned vectors. What is live, and
+what a manifest is refused for, as of 2026-12-09:
 
 | §3 call | State |
 |---|---|
 | `raster(alias)` | **Built.** Continuous and categorical, any source CRS and resolution. |
 | `raster(alias, date=)` / `epoch=` | Refused by name — see `temporal` below. |
-| `vector`, `features`, `distance`, `table`, `granule_index` | Refused, naming this section. |
+| `vector(alias)` | **Built** (2026-12-09). Polygons and lines, any source CRS. |
+| `features`, `distance`, `table`, `granule_index` | Refused, naming this section. |
 
-Four decisions worth recording, because the code and this page would otherwise disagree.
+Decisions worth recording, because the code and this page would otherwise disagree.
+
+**A vector is burned once per tile, not per block.** §2's table says "rasterize" and §4 says
+warp once, slice many; a vector follows §4. The run burns each vector source onto each tile
+where a raster would be warped, into the same uint8 tile raster a categorical source produces,
+and from the tile cache onward the two are one code path: cached per tile, windowed per block.
+Burning per block would reopen the source once per block. Only the features whose bounds touch
+the tile are read - a bounding-box query through `pyogrio`, which a format with a spatial index
+(FlatGeobuf, GeoPackage) answers without scanning the file. GeoJSON has no index and is read
+whole for every tile, which is fine for a coastline or a hand-drawn region and wrong for a
+continental lake inventory. A source must be **one file**: a Shapefile's sidecars are not
+staged with it.
+
+**`raster()` and `vector()` each refuse the other's kind.** They read the same tile raster, so
+either could serve both. They do not, because a burned presence (0 or 1) and a class map are
+different statements and a mask written for one would silently misread the other.
+
+**A vector's key carries `burn` and `all_touched` in place of `resampling`.** Both decide the
+raster. A raster source's key is unchanged.
+
+**`stratum_emit.masks.Region` is the mask that reads one**: `{ref: region, alias: lakes, drop:
+inside}` drops the cells a source covers, and `drop: outside` keeps only those - a land outline
+used as a coastline. `drop` has no default.
 
 **`temporal` is not built.** `nearest` and `previous` mean "the nearest date that *exists*",
 which requires enumerating what exists — and a run never queries a catalogue

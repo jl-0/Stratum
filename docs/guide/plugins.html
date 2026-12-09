@@ -264,7 +264,7 @@ continuous resampling method is a plan-time error.</li>
 
 <pre><code>aux.raster(<span class="k">"dem"</span>)                          <span class="c"># (H, W) on this block's grid — BUILT</span>
 aux.raster(<span class="k">"snow"</span>, date=...)              <span class="c"># date-keyed sources — not built</span>
-aux.vector(<span class="k">"claims"</span>)                       <span class="c"># rasterized to this block — not built</span>
+aux.vector(<span class="k">"lakes"</span>)                        <span class="c"># features burned onto this block — BUILT</span>
 aux.features(<span class="k">"claims"</span>)                     <span class="c"># the geometries, clipped — not built</span>
 aux.distance(<span class="k">"mines"</span>)                      <span class="c"># distance to the nearest feature — not built</span>
 aux.table(<span class="k">"climate_index"</span>).at(date)         <span class="c"># scalar lookup — not built</span>
@@ -480,7 +480,8 @@ and an entry point in the plugin&rsquo;s <code>pyproject.toml</code> connects th
 <tr><td><code>l2a_standard</code></td><td><code>L2AStandard</code></td><td>map</td><td><code>mask</code> role</td><td>Flags from the L2A mask, chosen by name: <code>cloud</code>, <code>cirrus</code>, <code>water</code>, <code>spacecraft</code>, <code>dilated_cloud</code>, <code>spectf_cloud</code>. A flag the granule's mask version does not carry is an error, not a skip (V003 has no spacecraft flag). <code>spectf_buffer: N</code> also drops cells within N sensor pixels of a SpecTf cloud</td></tr>
 <tr><td><code>soil_fraction</code></td><td><code>SoilFraction</code></td><td>map</td><td><code>frcov</code> role</td><td>Requires soil fraction above a threshold</td></tr>
 <tr><td><code>cos_i</code></td><td><code>CosineI</code></td><td>map</td><td><code>cos_i</code> alias (OBS band 8)</td><td>Requires cos(i) &ge; 0.3 (<code>min_cos_i</code>), the cosine of the angle between the sun and the local slope: drops sun-grazed terrain as well as low sun. Unknown is invalid.</td></tr>
-<tr><td><code>landcover</code></td><td><code>Landcover</code></td><td>map</td><td>an <strong>aux</strong> alias</td><td>Drops cells whose land cover cannot carry a surface mineral signal &mdash; open water, built-up, closed canopy. The only built-in mask that reads ancillary data rather than the granule.</td></tr>
+<tr><td><code>landcover</code></td><td><code>Landcover</code></td><td>map</td><td>an <strong>aux</strong> alias</td><td>Drops cells whose land cover cannot carry a surface mineral signal &mdash; open water, built-up, closed canopy. Reads an ancillary raster rather than the granule.</td></tr>
+<tr><td><code>region</code></td><td><code>Region</code></td><td>map</td><td>a <strong>vector aux</strong> alias</td><td>Drops cells by whether a vector source covers them: <code>drop: inside</code> for outlines of ground to leave out (lakes, reservoirs), <code>drop: outside</code> for an outline of the ground to keep (land, so a coastline removes open ocean). <code>drop</code> has no default.</td></tr>
 </tbody>
 </table></div>
 

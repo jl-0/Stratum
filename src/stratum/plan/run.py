@@ -541,6 +541,19 @@ def _aux_identity(parts: Sequence[str]) -> str:
     return "sha256:" + hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 
+def _aux_file_problem(path: Path, spec: Any) -> str | None:
+    """Why a local aux file cannot be put on the grid as declared, or None. `spec` is the
+    manifest's `AuxSpec` or the plan's `AuxSource`: both say `kind` and, for a vector, `burn`."""
+    if spec.kind == "vector":
+        from stratum.ancillary.vector import vector_problem
+
+        return vector_problem(path, getattr(spec, "burn", None))
+    with rasterio.open(str(path)) as src:
+        if src.crs is None:
+            return "has no CRS, so it cannot be warped onto the grid (05 section 2)"
+    return None
+
+
 def declare_aux(m: Manifest, store: AssetStore, manifest_dir: Path | None = None
                 ) -> dict[str, AuxSource]:
     """Resolve every declared aux source to an identity, without fetching a remote one
@@ -568,10 +581,9 @@ def declare_aux(m: Manifest, store: AssetStore, manifest_dir: Path | None = None
                 local = (manifest_dir / bare) if manifest_dir is not None \
                     else resolve_local(m, bare, f"aux.{alias}.uri")
                 full = to_uri(Path(local).resolve())
-                with rasterio.open(str(local_path(full))) as src:
-                    if src.crs is None:
-                        return (f"aux.{alias}: {uri} has no CRS, so it cannot be warped onto "
-                                "the grid (05 section 2)")
+                problem = _aux_file_problem(local_path(full), m.aux[alias])
+                if problem:
+                    return f"aux.{alias}: {uri} {problem}"
             else:
                 full = uri
             identity, etag = _aux_part(store, full)
@@ -604,7 +616,8 @@ def declare_aux(m: Manifest, store: AssetStore, manifest_dir: Path | None = None
                 paths=tuple(local_path(u) for u in uris) if every_local else (),
                 digest=_aux_identity(parts), kind=spec.kind,
                 resampling=str(spec.resampling), etag=",".join(etags) or None,
-                uris=tuple(uris))
+                uris=tuple(uris), burn=getattr(spec, "burn", None),
+                all_touched=getattr(spec, "all_touched", None))
     if problems:
         raise PlanError("aux sources are not usable (05 section 5):\n  - "
                         + "\n  - ".join(problems))
@@ -629,10 +642,9 @@ def stage_aux(source: AuxSource, store: AssetStore) -> AuxSource:
         path = store.open(uri).path()
         if path is None:
             raise AssetStoreError(f"{uri} did not stage to a local file")
-        with rasterio.open(str(path)) as src:
-            if src.crs is None:
-                raise PlanError(f"aux.{source.alias}: {uri} has no CRS, so it cannot be warped "
-                                "onto the grid (05 section 2)")
+        problem = _aux_file_problem(Path(path), source)
+        if problem:
+            raise PlanError(f"aux.{source.alias}: {uri} {problem}")
         paths.append(Path(path))
     if _aux_identity(parts) != source.digest:
         raise PlanError(f"aux.{source.alias}: the source is not the one this run was planned "
