@@ -27,6 +27,7 @@ The token is read from the environment and is never written to a log, an error o
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import logging
@@ -49,8 +50,11 @@ URL_ENV = "MMGIS_URL"
 
 #: Web-mercator circumference over a 256-pixel tile: the cell size of zoom 0, in metres.
 _ZOOM0 = 2 * math.pi * 6378137.0 / 256
-#: How far past its native zoom MMGIS may stretch a layer before the map stops zooming.
+#: How far past its native zoom MMGIS may stretch a basemap before the map stops zooming.
 OVERZOOM = 4
+#: The zoom a data layer stays drawn to, stretched from its native zoom: street level, so the
+#: data does not vanish while the basemap under it still has detail.
+DATA_MAX_ZOOM = 18
 #: A legend longer than this is left off: the granule band of a continental run has thousands of
 #: classes, and a legend nobody can scroll is not one.
 LEGEND_LIMIT = 400
@@ -190,9 +194,10 @@ def stac_id(run_id: str, m: Mosaic) -> str:
 
 
 def in_stac(m: Mosaic) -> bool:
-    """True if the mosaic is published through MMGIS's STAC catalogue: a categorical band
-    whose classes fit in a colour table. Past that there is nothing to build a legend from."""
-    return m.classes is not None and 0 < len(_class_colours(m)) <= COLORMAP_LIMIT
+    """True if the mosaic is published through MMGIS's STAC catalogue: a categorical band that
+    holds a class. The catalogue is where MMGIS reads what a class id is called, for the
+    legend where the classes fit in a colour table and for a reading off the map either way."""
+    return m.classes is not None and len(_class_colours(m)) > 0
 
 
 def _interval(m: Mosaic, collection: Mapping[str, Any]) -> tuple[str, str | None]:
@@ -225,7 +230,7 @@ def stac_documents(run_id: str, m: Mosaic, *, label: str, bbox: Sequence[float] 
         for key in ("title", "description"):
             if c.get(key):
                 entry[key] = str(c[key])
-        if value in colours:
+        if value in colours and len(colours) <= COLORMAP_LIMIT:    # past it, a ramp is drawn
             entry["color_hint"] = "{:02x}{:02x}{:02x}".format(*colours[value][:3])
         classes.append(entry)
     west, south, east, north = [float(v) for v in bbox] if bbox is not None else (-180.0, -90.0, 180.0, 90.0)
@@ -253,10 +258,32 @@ def stac_documents(run_id: str, m: Mosaic, *, label: str, bbox: Sequence[float] 
     })
 
 
+def layer_notes(about: str | None) -> list[tuple[str, str]]:
+    """What a write-up says of each layer: the rows of any Markdown table whose first cell names
+    layers in backticks (`depth_1`, or a pattern such as `depth_*`), paired with the second
+    cell. One file therefore describes both the run and its layers."""
+    notes = []
+    for line in (about or "").splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not line.lstrip().startswith("|") or len(cells) < 2 or not cells[1]:
+            continue
+        notes += [(pattern, cells[1]) for pattern in re.findall(r"`([^`]+)`", cells[0])]
+    return notes
+
+
+def layer_note(asset: str, notes: Sequence[tuple[str, str]]) -> str | None:
+    """The note for one layer. A later row overrides an earlier one, so a table can describe a
+    family (`depth_*`) and then its exceptions (`*_n`)."""
+    found = [text for pattern, text in notes if fnmatch.fnmatchcase(asset, pattern)]
+    return found[-1] if found else None
+
+
 def mmgis_layer(run_id: str, m: Mosaic, *, label: str, bbox: Sequence[float] | None,
                 visible: bool = False, colormap: str = "viridis",
-                stac: bool = True, dated: bool = False) -> dict[str, Any]:
-    """One mosaic as an MMGIS tile layer. With `stac=False` a categorical mosaic stays a plain
+                stac: bool = True, dated: bool = False,
+                notes: Sequence[tuple[str, str]] = ()) -> dict[str, Any]:
+    """One mosaic as an MMGIS tile layer. `notes` (see `layer_notes`) supplies the description
+    its Information button shows; without a note it is the product's own one-line description. With `stac=False` a categorical mosaic stays a plain
     COG layer carrying its own legend, for an MMGIS whose STAC catalogue cannot be written.
 
     The layer is named for its asset alone: the header above it already names the run, and a
@@ -268,7 +295,7 @@ def mmgis_layer(run_id: str, m: Mosaic, *, label: str, bbox: Sequence[float] | N
         "name": name,
         "uuid": layer_uuid(run_id, m.period, m.asset),
         "type": "tile",
-        "description": m.description,
+        "description": layer_note(m.asset, notes) or m.description,
         "visibility": visible,
         "initialOpacity": 1,
         # A COG read through MMGIS's TiTiler proxy. `wmts` is the XYZ row order; left unset
@@ -279,7 +306,7 @@ def mmgis_layer(run_id: str, m: Mosaic, *, label: str, bbox: Sequence[float] | N
         "tileformat": "wmts",
         "minZoom": 0,
         "maxNativeZoom": m.native_zoom,
-        "maxZoom": m.native_zoom + OVERZOOM,
+        "maxZoom": max(DATA_MAX_ZOOM, m.native_zoom + OVERZOOM),
         "cogBands": [1],
         "time": {"enabled": False, "type": "requery", "compositeTile": False,
                  "refreshIntervalEnabled": False},
@@ -289,32 +316,44 @@ def mmgis_layer(run_id: str, m: Mosaic, *, label: str, bbox: Sequence[float] | N
         layer["boundingBox"] = [float(v) for v in bbox]
     if m.classes is None:
         lo, hi = m.stretch or (0.0, 1.0)
-        layer |= {"cogResampling": "bilinear", "cogTransform": True, "cogMin": lo, "cogMax": hi,
+        # Nearest, not bilinear. A mosaic is cut on the map's own tile grid, so a map tile is
+        # one block of one overview and there is nothing to interpolate; and for a tile that
+        # overhangs the mosaic's edge TiTiler answers a bilinear request by reading the full-
+        # resolution data under it - minutes per tile when zoomed out, for the same picture.
+        layer |= {"cogResampling": "nearest", "cogTransform": True, "cogMin": lo, "cogMax": hi,
                   "cogColormap": colormap}
         return layer
 
     # Never average a class id. Where the colours are the mosaic's own table nothing is sent:
     # TiTiler applies an embedded table unasked. Otherwise they travel on every tile request,
     # so only the classes present are sent - and past COLORMAP_LIMIT not even those, because
-    # the URL would be refused; the layer is then drawn by whatever table the mosaic has.
+    # the URL would be refused. Such a band (a continental run's granule ids) is drawn as a
+    # ramp over its ids instead: a mosaic's own table of thousands of entries was seen to draw
+    # as nothing, and neighbouring scenes only need telling apart, not naming by colour.
     colours = _class_colours(m)
     layer["cogResampling"] = "nearest"
+    ramp = {"cogTransform": True, "cogMin": min(colours, default=0),
+            "cogMax": max(colours, default=1), "cogColormap": "turbo"}
     if stac and in_stac(m):
-        # Read through the collection `stac_documents` registers. The colour table is always
-        # sent, even where it repeats the mosaic's own: MMGIS builds the legend from it and
-        # takes the names from the collection, so the legend lists what is drawn and no more.
+        # Read through the collection `stac_documents` registers, which is where MMGIS finds
+        # the class names. A colour table that fits is always sent, even where it repeats the
+        # mosaic's own: MMGIS builds the legend from it, so the legend lists what is drawn and
+        # no more. A ramp has no class legend; the names still answer a reading off the map.
         del layer["cogBands"]
         layer |= {"sourceType": "stac-collection", "url": f"stac-collection:{stac_id(run_id, m)}",
-                  "throughTileServer": False, "cogTransform": False,
+                  "throughTileServer": False}
+        if len(colours) > COLORMAP_LIMIT:
+            return layer | ramp
+        layer |= {"cogTransform": False,
                   "cogColormapJson": json.dumps({str(k): list(v) for k, v in sorted(colours.items())},
                                                 separators=(",", ":"))}
         return layer
+    if len(colours) > COLORMAP_LIMIT:
+        return layer | ramp
     embedded = all(m.palette.get(value) == rgba for value, rgba in colours.items())
-    if not embedded and len(colours) <= COLORMAP_LIMIT:
+    if not embedded:
         layer["cogColormapJson"] = json.dumps({str(k): list(v) for k, v in sorted(colours.items())},
                                               separators=(",", ":"))
-    elif not embedded:
-        return layer
     names = {int(c["value"]): str(c.get("name", c["value"])) for c in m.classes}
     if 0 < len(colours) <= LEGEND_LIMIT:
         layer["variables"]["legend"] = [
@@ -326,15 +365,20 @@ def mmgis_layer(run_id: str, m: Mosaic, *, label: str, bbox: Sequence[float] | N
 
 def run_header(run_id: str, mosaics: Sequence[Mosaic], *, label: str | None = None,
                bbox: Sequence[float] | None = None,
-               visible: Sequence[str] = (), stac: bool = True) -> dict[str, Any]:
-    """The run's header: everything this publisher owns in a mission's layer tree."""
+               visible: Sequence[str] = (), stac: bool = True,
+               about: str | None = None) -> dict[str, Any]:
+    """The run's header: everything this publisher owns in a mission's layer tree. `about` is
+    Markdown, and is what the header's Information button shows in MMGIS's layer list; a table
+    in it that names layers also describes each layer (`layer_notes`)."""
     label = label or run_id
+    notes = layer_notes(about)
     dated = len({m.period for m in mosaics}) > 1
     return {
         "name": label, "uuid": header_uuid(run_id), "type": "header",
-        "description": f"Stratum run {run_id}", "visibility": True, "controlled": False,
+        "description": (about or "").strip() or f"Stratum run {run_id}",
+        "visibility": True, "controlled": False,
         "sublayers": [mmgis_layer(run_id, m, label=label, bbox=bbox, visible=m.asset in visible,
-                                  stac=stac, dated=dated)
+                                  stac=stac, dated=dated, notes=notes)
                       for m in mosaics],
     }
 
@@ -472,7 +516,7 @@ def merge_header(config: Mapping[str, Any], header: Mapping[str, Any]) -> dict[s
 def publish(products: Products, run_id: str, client: MMGIS | None, mission: str, *,
             href_base: str | None = None, layers: Sequence[str] | None = None,
             label: str | None = None, visible: Sequence[str] = (),
-            stac: bool = True) -> dict[str, Any]:
+            stac: bool = True, about: str | None = None) -> dict[str, Any]:
     """Publish `run_id`'s mosaics under one header of `mission`, creating the mission if it is
     not there. Returns the header written. With `client=None` nothing is sent: the header is
     built and returned, which is the dry run. `stac=False` registers nothing in MMGIS's STAC
@@ -484,7 +528,8 @@ def publish(products: Products, run_id: str, client: MMGIS | None, mission: str,
     collection = products.collection(run_id)
     bbox = (collection.get("extent", {}).get("spatial", {}).get("bbox") or [None])[0]
     label = label or collection.get("title") or run_id
-    header = run_header(run_id, mosaics, label=label, bbox=bbox, visible=visible, stac=stac)
+    header = run_header(run_id, mosaics, label=label, bbox=bbox, visible=visible, stac=stac,
+                        about=about)
     if client is None:
         return header
     # Before the layers that read them, so a layer never names a collection that is not there.

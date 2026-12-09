@@ -340,7 +340,7 @@ serving on its own private IP &mdash; <code>make viewer-up</code>. See
 
 <h2 id="mmgis">stratum mmgis publish</h2>
 
-<pre><code>stratum mmgis publish --run RUN_ID --mission NAME [--root PATH] [--url URL] [--layer NAME]... [--label TEXT] [--visible NAME]... [--href-base PREFIX] [--no-stac] [--dry-run]</code></pre>
+<pre><code>stratum mmgis publish --run RUN_ID --mission NAME [--root PATH] [--url URL] [--layer NAME]... [--label TEXT] [--visible NAME]... [--href-base PREFIX] [--no-stac] [--about FILE] [--dry-run]</code></pre>
 
 <p>Adds a mosaicked run's layers to an MMGIS mission through MMGIS's Configure API, one tile layer
 per mosaic under a header for the run. It writes configuration only: each layer points MMGIS's
@@ -360,6 +360,7 @@ TiTiler at the mosaic where it lies. The API token is read from <code>MMGIS_TOKE
 <tr><td><code>--visible</code></td><td>An asset to switch on at load; repeatable. Default none</td></tr>
 <tr><td><code>--href-base</code></td><td>The products directory as the MMGIS tile server names it. Default the products root's own <code>s3://</code> URI; required for a local root</td></tr>
 <tr><td><code>--stac</code> / <code>--no-stac</code></td><td>Register each categorical layer in MMGIS's STAC catalogue, where MMGIS reads the class names from (default), or write plain COG layers carrying their own legends</td></tr>
+<tr><td><code>--about</code></td><td>A Markdown file describing the run, shown by the header's Information button. A table in it whose first column names layers in backticks (<code>depth_1</code>, or a pattern such as <code>depth_*</code>) also describes each layer; a later row overrides an earlier one. Default one line naming the run, and each product's own one-line description</td></tr>
 <tr><td><code>--dry-run</code></td><td>Print the header that would be written; send nothing</td></tr>
 </tbody>
 </table>

@@ -1,0 +1,52 @@
+## One scene per cell (method C)
+
+A mosaic of calendar **2024** over the conterminous United States, built by Stratum from the
+reprocessed archive (L2B minerals, L1B observation geometry and fractional cover at V002, the
+L2A mask at V003). Cells are about 60 m.
+
+5,929 of the year's 7,638 scenes were used; the rest were more than 80% cloudy.
+
+EMIT's mineral product reports two answers per pixel: **group 1**, the strongest absorption
+near 1 µm (iron oxides and other electronic features), and **group 2**, the strongest near
+2 µm (clays, carbonates, sulfates, micas). This mosaic takes both groups from **the same
+scene** in every cell, so `mineral_1` and `mineral_2` always describe one moment.
+
+### How a cell is decided
+
+1. **Looks.** Every overpass of the cell in the year is a look. A look is dropped where it is
+   cloud (the SpecTf classifier, with a two-pixel margin), cirrus, water, built-up land, the
+   swath edge, or steeply shadowed terrain. Scenes more than 80% cloudy are not read at all.
+2. **Vote.** Each group is voted on separately: the class most looks agree on is that group's
+   consensus.
+3. **Gate.** Looks carrying both consensus classes are preferred. A look carrying only one is
+   kept as a fallback with a heavy penalty.
+4. **Score.** The surviving looks are ranked on ten measures, equally weighted: band depth,
+   fit, band-depth uncertainty, cloud probability, scene cloudiness, bare-ground fraction,
+   solar zenith, view zenith, path length and air mass. Each measure is the look's rank within
+   the cell, so no measure dominates by its units.
+5. **Select.** The best-ranked look supplies everything delivered for the cell.
+
+### Reading the layers
+
+| Layer | What it shows |
+|---|---|
+| `mineral_1`, `mineral_2` | The selected look's class for the group: group 1 is the strongest absorption near 1 µm, group 2 the strongest near 2 µm |
+| `depth_1`, `depth_2` | Band depth of that group's class in the selected look. Deeper means a stronger absorption |
+| `granule_1` | Which scene was selected, numbered in time order: low numbers are early in the year |
+| `acquired_1` | When the selected scene was acquired |
+| `bare`, `pv`, `npv` | Fractional cover of the selected look: bare ground, green vegetation and dry vegetation, each 0 to 1 |
+| `selection_penalty` | The selected look's score across the ten measures. Lower is better |
+| `agreement` | The share of usable looks that carried the consensus classes. 1 means every look agreed |
+| `mode_count` | How many usable looks carried the consensus classes |
+| `n_valid` | Usable looks after masking: how many overpasses the cell was decided from |
+| `n_observed` | Whether any overpass reached the cell, before masking |
+| `n_epochs` | Periods that delivered a value. This run has one period, so it is 1 wherever there is data |
+| `*_agreement`, `*_runner_up` | Agreement and second-placed class across periods. This run has one period, so these carry nothing new |
+| `*_n` | Periods behind the value beside it. This run has one period, so it is 1 wherever there is data |
+
+Each row above is also what that layer's own Information button shows.
+
+### Changed since the 2023 run
+
+Cells the land-cover map does not cover (open ocean) are now dropped. The 2023 run kept them,
+which let bright water through as mineral identifications.

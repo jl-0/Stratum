@@ -239,11 +239,21 @@ token's owner must be allowed to write STAC data.</td></tr>
 <tr><td><code>--no-stac</code></td><td>Registers nothing: a categorical layer stays a plain COG
 layer carrying its own legend. For an MMGIS that does not read a legend from a collection's
 classes, or whose STAC catalogue you may not write.</td></tr>
+<tr><td><code>--about</code></td><td>A Markdown file describing the run, which the header's
+Information button shows. A table in it whose first column names layers in backticks
+(<code>depth_1</code>, or a pattern such as <code>depth_*</code>) also supplies each layer's own
+Information text, a later row overriding an earlier one. Without it the header carries one line
+naming the run and each layer its product's one-line description.</td></tr>
+<tr><td>Resampling</td><td>Every layer is requested <code>nearest</code>. A mosaic is cut on the
+map's own tile grid, so nothing is lost; a <code>bilinear</code> request for a tile overhanging the
+mosaic's edge makes TiTiler read full-resolution data and can take minutes when zoomed out.</td></tr>
+<tr><td>Zoom</td><td>A data layer stays drawn to zoom 18, stretched from its native zoom, so it
+does not vanish while the basemap under it still has detail.</td></tr>
 <tr><td>Continuous layers</td><td>Stretched between the 2nd and 98th percentile of the mosaic,
 the same stretch the preview draws.</td></tr>
 <tr><td>Very many classes</td><td>A layer with more than 320 classes present (a granule band) is
-not registered: it is a plain COG layer drawn by the mosaic's own colour table, with no
-legend.</td></tr>
+registered with its class names, drawn as a colour ramp over its class ids, and has no class
+legend. MMGIS's Identifier names a reading from the registered classes.</td></tr>
 <tr><td><code>--dry-run</code></td><td>Prints the header that would be written and sends nothing.
 It still reads each mosaic, so it needs access to the products.</td></tr>
 </tbody>

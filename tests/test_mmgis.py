@@ -144,6 +144,9 @@ def test_a_layer_is_a_cog_read_in_place_through_the_tile_server(products: Produc
         # XYZ rows; MMGIS's default for a tile layer is TMS.
         assert layer["throughTileServer"] is True and layer["tileformat"] == "wmts"
         assert 0 == layer["minZoom"] <= layer["maxNativeZoom"] < layer["maxZoom"]
+        assert layer["maxZoom"] >= 18                          # still drawn at street level
+        # Bilinear makes TiTiler read full resolution under a tile overhanging the mosaic.
+        assert layer["cogResampling"] == "nearest"
         assert len(layer["boundingBox"]) == 4
 
 
@@ -201,17 +204,32 @@ def test_a_categorical_layer_is_read_through_a_stac_collection_that_names_its_cl
     assert ("PUT", f"/stac/collections/{ident}") in {(m, p) for m, p, _ in server.requests}
 
 
-def test_a_band_with_more_classes_than_a_colour_table_carries_stays_out_of_stac() -> None:
-    from stratum.publish.mmgis import COLORMAP_LIMIT, Mosaic, in_stac, mmgis_layer
+def test_a_band_with_more_classes_than_a_colour_table_carries_is_drawn_as_a_ramp() -> None:
+    """A granule band: thousands of ids. No table fits a tile URL, so it is drawn as a ramp -
+    and still registered, because the collection is where a reading off the map gets its name."""
+    from stratum.publish.mmgis import COLORMAP_LIMIT, Mosaic, in_stac, mmgis_layer, stac_documents
 
     def mosaic(n):
         classes = tuple({"value": i, "name": f"g{i}", "count": 1} for i in range(n + 1))
         return Mosaic("granule", "p", "s3://b/g.tif", "granule", "", 11, classes,
                       {i: (i % 255, 1, 2, 255) for i in range(1, n + 1)}, None)
-    assert in_stac(mosaic(COLORMAP_LIMIT))
-    many = mosaic(COLORMAP_LIMIT + 1)
-    assert not in_stac(many)
-    assert mmgis_layer(RUN, many, label=RUN, bbox=None)["sourceType"] == "COG"
+    few, many = mosaic(COLORMAP_LIMIT), mosaic(COLORMAP_LIMIT + 1)
+    assert in_stac(few) and in_stac(many)
+    assert "cogColormapJson" in mmgis_layer(RUN, few, label=RUN, bbox=None)
+
+    layer = mmgis_layer(RUN, many, label=RUN, bbox=None)
+    assert layer["url"] == f"stac-collection:{stac_id(RUN, many)}"
+    assert layer["cogResampling"] == "nearest" and "cogColormapJson" not in layer
+    assert (layer["cogTransform"], layer["cogMin"], layer["cogMax"]) == (True, 1, COLORMAP_LIMIT + 1)
+    assert layer["cogColormap"] == "turbo"
+    classes = stac_documents(RUN, many, label=RUN, bbox=None)[0]["item_assets"]["asset"][
+        "classification:classes"]
+    assert {"value": 1, "name": "g1"} in classes         # named, and no colour: a ramp draws it
+    assert not any("color_hint" in c for c in classes)
+
+    plain = mmgis_layer(RUN, many, label=RUN, bbox=None, stac=False)
+    assert plain["sourceType"] == "COG" and plain["cogColormap"] == "turbo"
+    assert plain["variables"] == {}
     assert stac_id("Run-A.2", mosaic(1)) == "run_a_2_p_granule"
 
 
@@ -325,3 +343,28 @@ def test_the_command_refuses_to_publish_without_a_token(products: Products, tmp_
         "mmgis", "publish", "--root", str(tmp_path), "--run", RUN, "--mission", "Minerals",
         "--url", "http://127.0.0.1:9", "--href-base", BASE], env={"MMGIS_TOKEN": ""})
     assert result.exit_code != 0 and "MMGIS_TOKEN" in result.output
+
+
+def test_the_header_carries_the_write_up_its_information_button_shows() -> None:
+    from stratum.publish.mmgis import run_header
+
+    assert run_header(RUN, [])["description"] == f"Stratum run {RUN}"
+    assert run_header(RUN, [], about="  ")["description"] == f"Stratum run {RUN}"
+    assert run_header(RUN, [], about="## Method\n\nHow.\n")["description"] == "## Method\n\nHow."
+
+
+def test_a_table_in_the_write_up_describes_each_layer_it_names() -> None:
+    from stratum.publish.mmgis import layer_note, layer_notes
+
+    notes = layer_notes(
+        "## Method\n\n"
+        "| Layer | What it shows |\n|---|---|\n"
+        "| `mineral_1`, `mineral_2` | The class |\n"
+        "| `depth_*` | Band depth |\n"
+        "| `*_n` | How many looks |\n"
+        "| Not a layer | ignored |\n")
+    assert layer_note("mineral_2", notes) == "The class"
+    assert layer_note("depth_1", notes) == "Band depth"
+    assert layer_note("depth_1_n", notes) == "How many looks"      # a later row overrides
+    assert layer_note("pv", notes) is None                         # the product's own line stays
+    assert layer_notes(None) == []

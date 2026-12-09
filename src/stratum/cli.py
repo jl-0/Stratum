@@ -423,11 +423,16 @@ def mmgis() -> None:
               help="Register each class layer in MMGIS's STAC catalogue, which is where MMGIS "
                    "reads the class names from (default). --no-stac writes plain COG layers "
                    "carrying their own legends, for an MMGIS that cannot read one from STAC.")
+@click.option("--about", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None,
+              help="A Markdown file describing the run: what the header's Information button "
+                   "shows. A table in it whose first column names layers in backticks "
+                   "(`depth_1`, `depth_*`) also describes each layer. Default: one line "
+                   "naming the run.")
 @click.option("--dry-run", is_flag=True,
               help="Print the header that would be written and send nothing.")
 def mmgis_publish(root: str, run_id: str, mission: str, url: str | None,
                   layers: tuple[str, ...], label: str | None, visible: tuple[str, ...],
-                  href_base: str | None, stac: bool, dry_run: bool) -> None:
+                  href_base: str | None, stac: bool, about: Path | None, dry_run: bool) -> None:
     """Add a run's layer mosaics to an MMGIS mission, one layer per mosaic.
 
     No raster is copied: each layer points MMGIS's TiTiler at the mosaic where it lies, so the
@@ -456,7 +461,8 @@ def mmgis_publish(root: str, run_id: str, mission: str, url: str | None,
         client = MMGIS(url, token)
     try:
         header = publish(products, run_id, client, mission, href_base=href_base,
-                         layers=layers or None, label=label, visible=visible, stac=stac)
+                         layers=layers or None, label=label, visible=visible, stac=stac,
+                         about=about.read_text() if about else None)
     except (ValueError, MMGISError) as e:
         raise click.ClickException(str(e)) from None
     if dry_run:
